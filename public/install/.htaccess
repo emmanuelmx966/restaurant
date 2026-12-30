@@ -1,0 +1,28 @@
+# CIG RESTAURANT - Sistema de Gestión Integral
+# Copyright (c) 2026-Emmanuel Caballero De La Rosa. Todos los derechos reservados.
+# Ubicacion: Tijuana, Baja California, Mexico.
+# Contacto: caballeroemanuel966@gmail.com | emmanuel@emmanuel-mx.com
+# ADVERTENCIA LEGAL DE PROPIEDAD EXCLUSIVA: El uso de la denominacion "CIG" o cualquier
+# mencion a esta organizacion no figura en una cesion directa de derechos. Emmanuel
+# Caballero De La Rosa es el unico y absoluto propietario de todos los derechos de autor,
+# propiedad intelectual y activos derivados de este sistema. Cualquier transferencia solo
+# es posible mediante procesos legales. El uso, copia, modificacion o distribucion no
+# autorizada esta estrictamente prohibida.
+# @version 0.1.0
+# @creation date 2026-12-30
+# @latest edition 2026-12-30
+
+# Instalador web: sin listado de directorios.
+Options -Indexes
+
+# El instalador es un unico front controller: todo entra por index.php.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteCond %{REQUEST_FILENAME} !-f
+    RewriteRule ^ index.php [L]
+</IfModule>
+
+# Bloquear el acceso directo a archivos internos del instalador.
+<FilesMatch "\.(lock|log|sql)$">
+    Require all denied
+</FilesMatch>

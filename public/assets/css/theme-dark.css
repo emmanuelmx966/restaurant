@@ -1,0 +1,68 @@
+/*
+ * CIG RESTAURANT - Sistema de Gestión Integral
+ * Copyright (c) 2026-Emmanuel Caballero De La Rosa. Todos los derechos reservados.
+ * Ubicación: Tijuana, Baja California, México.
+ * Contacto: caballeroemanuel966@gmail.com | emmanuel@emmanuel-mx.com
+ * ADVERTENCIA LEGAL DE PROPIEDAD EXCLUSIVA: El uso de la denominación "CIG" o cualquier
+ * mención a esta organización no figura en una cesión directa de derechos. Emmanuel
+ * Caballero De La Rosa es el único y absoluto propietario de todos los derechos de autor,
+ * propiedad intelectual y activos derivados de este sistema. Cualquier transferencia solo
+ * es posible mediante procesos legales aplicables. El uso, copia, modificación o
+ * distribución no autorizada está estrictamente prohibida.
+ * @version 0.1.0
+ * @creation date 2026-12-30
+ * @latest edition 2026-12-30
+ */
+
+/*
+ * Tema Oscuro. Define TODAS las variables que consume app.css (misma lista
+ * que theme-light.css y theme-corporate.css). Sin imports.
+ * Contraste verificado WCAG 2.1 AA (texto >= 4.5:1):
+ * - #e7ecf3 (texto) sobre #1a212b = 13.7:1, sobre #12161d = 15.3:1, sobre #222b38 = 11.9:1
+ * - #a6b3c2 (texto suave) sobre #1a212b = 7.6:1, sobre #222b38 = 6.7:1
+ * - #5b9bd5 (primario, texto/enlaces) sobre #1a212b = 5.5:1, sobre #12161d = 6.1:1
+ * - #0d1b2a (primario-texto) sobre #5b9bd5 = 5.9:1, sobre #7cb3e2 (hover) = 7.8:1
+ * - #4cc38a (exito) sobre #1a212b = 7.3:1, sobre #17342a (exito-suave) = 6.1:1
+ * - #e2766a (error) sobre #1a212b = 5.4:1, sobre #3a2320 (error-suave) = 4.9:1
+ * - #e0a63c (advertencia) sobre #1a212b = 7.5:1, sobre #3a2f14 (advertencia-suave) = 6.1:1
+ * - #b9c5d4 (sidebar-texto) sobre #0d1117 (sidebar-bg) = 10.8:1
+ * - #ffffff sobre #2c4159 (sidebar-activo) = 10.5:1
+ * - #64737f (borde de controles) sobre #1a212b = 3.3:1 (limite UI 3:1)
+ */
+
+:root {
+    color-scheme: dark;
+
+    --cig-bg: #12161d;
+    --cig-superficie: #1a212b;
+    --cig-superficie-alt: #222b38;
+    --cig-texto: #e7ecf3;
+    --cig-texto-suave: #a6b3c2;
+
+    --cig-primario: #5b9bd5;
+    --cig-primario-hover: #7cb3e2;
+    --cig-primario-oscuro: #4a86bd;
+    --cig-primario-texto: #0d1b2a;
+    --cig-acento: #d9a03f;
+
+    --cig-exito: #4cc38a;
+    --cig-exito-suave: #17342a;
+    --cig-error: #e2766a;
+    --cig-error-suave: #3a2320;
+    --cig-advertencia: #e0a63c;
+    --cig-advertencia-suave: #3a2f14;
+
+    --cig-borde: #64737f;
+    --cig-borde-suave: #3a4553;
+
+    --cig-radio: 10px;
+    --cig-radio-sm: 6px;
+    --cig-sombra: 0 10px 28px rgba(0, 0, 0, 0.55);
+    --cig-sombra-suave: 0 2px 8px rgba(0, 0, 0, 0.4);
+
+    --cig-sidebar-bg: #0d1117;
+    --cig-sidebar-texto: #b9c5d4;
+    --cig-sidebar-activo: #2c4159;
+
+    --cig-focus-ring: #7cb8ee;
+}
