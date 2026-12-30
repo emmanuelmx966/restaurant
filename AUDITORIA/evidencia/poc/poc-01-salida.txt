@@ -1,0 +1,12 @@
+===== ANTES (baseline) =====
+app.url configurado (salida del instalador original) = 'localhost'
+base_url('/ventas')          = 'localhost/ventas'
+base_url('/api/caja/actual') = 'localhost/api/caja/actual'
+base_url('/')                = 'localhost/'
+asset_url('js/app.js')       = 'localhost/assets/js/app.js?v=0.1.0-beta'
+===== DESPUES (remediado) =====
+app.url configurado (salida del instalador original) = 'localhost'
+base_url('/ventas')          = '/ventas'
+base_url('/api/caja/actual') = '/api/caja/actual'
+base_url('/')                = '/'
+asset_url('js/app.js')       = '/assets/js/app.js?v=0.1.0'

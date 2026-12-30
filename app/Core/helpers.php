@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -33,16 +33,21 @@ if (!function_exists('Cig\Core\e')) {
 }
 
 if (!function_exists('Cig\Core\base_url')) {
-    /** URL absoluta del sistema (desde config app.url) + ruta relativa. */
+    /**
+     * Ruta absoluta relativa a la raiz del dominio para $path (ej. '/ventas').
+     *
+     * Correccion de seguridad (TASK-PENTEST-001-30-12-2026): devuelve SIEMPRE
+     * una ruta con '/' inicial. Nunca se concatena app.url aqui: el host vivo
+     * de la peticion HTTP resuelve el dominio. Versiones anteriores pegaban el
+     * valor de config app.url (un hostname suelto como 'localhost'), lo que
+     * producia rutas relativas rotas ('localhost/ventas' resuelto por el
+     * navegador como /localhost/ventas) en TODOS los enlaces y redirecciones.
+     * app.url ('' o URL completa valida) queda reservada para usos externos
+     * (documentacion, enlaces absolutos), nunca para enrutar.
+     */
     function base_url(string $path = ''): string
     {
-        static $base = null;
-        if ($base === null) {
-            $config = $GLOBALS['__cig_config'] ?? null;
-            $base = $config instanceof Config ? (string) $config->get('app.url', '') : '';
-        }
-        $path = '/' . ltrim($path, '/');
-        return ($base === '' ? '' : rtrim($base, '/')) . $path;
+        return '/' . ltrim($path, '/');
     }
 }
 

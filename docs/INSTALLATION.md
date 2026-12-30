@@ -11,7 +11,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
 -->
 
 # Guía de Instalación - CIG RESTAURANT v0.1.0-beta
@@ -88,9 +88,10 @@ redirige ahí automáticamente. Los 5 pasos (implementados en
    `database/seeds/001_seed.sql` si sus ids no existen. Idempotente: al reintentar
    tras un fallo, los archivos ya aplicados se omiten (registro en
    `migrations_log` y verificación de tablas existentes).
-3. **Configuración del sistema** (paso 3 de 5): URL del sistema (sin esquema ni
-   ruta: `localhost`, `192.168.1.10`, `cig.midominio.com`,
-   `cig.midominio.com:8443`), zona horaria IANA y moneda base (MXN/USD). Escribe
+3. **Configuración del sistema** (paso 3 de 5): URL del sistema (COMPLETA con
+   esquema: `http://localhost`, `http://192.168.1.10:8080`,
+   `https://cig.midominio.com`; desde TASK-PENTEST-001 se rechaza el hostname
+   suelto), zona horaria IANA y moneda base (MXN/USD). Escribe
    `config/app.php` (permisos 0600) y genera la `APP_KEY` en `.env` (0600).
 4. **Usuario administrador** (paso 4 de 5): nombre (>= 3 caracteres), apellido
    paterno, correo, contraseña (8-72 bytes, al menos una letra y un número,
@@ -215,7 +216,7 @@ redirige ahí automáticamente. Los 5 pasos (implementados en
 | Variable | Por defecto | Descripción |
 | --- | --- | --- |
 | `APP_NAME` | `CIG RESTAURANT` | Nombre visible del sistema |
-| `APP_URL` | `localhost` | URL base (host, sin esquema; el instalador la escribe en `config/app.php`) |
+| `APP_URL` | (no usada) | La URL del sistema vive en `config/app.php` (clave `url`): '' o URL completa con esquema, nunca un hostname suelto |
 | `APP_TIMEZONE` | `America/Tijuana` | Zona horaria IANA de la instalación |
 | `APP_MONEDA` | `MXN` | Moneda base del negocio (MXN/USD) |
 | `APP_TEMA` | `theme-light` | Tema visual por defecto |
@@ -251,7 +252,7 @@ fuente de `APP_KEY` y `APP_DEBUG`.
 1. Inicie sesión en `/login` con el administrador creado.
 2. Configure la política MFA por rol: la política vive en la tabla `mfa_config`
    (sembrada con `requerido = FALSE` para los cinco roles); el módulo
-   Configuración (en construcción) la expondrá en `/configuracion` con
+   Configuración la expone en `/configuracion` con
    `GET|PUT /api/configuracion/mfa`. Cada usuario activa su propio MFA desde
    `/perfil` (QR + código).
 3. Dé de alta al menos una categoría y productos en `/api/catalogo/...`.

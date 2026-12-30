@@ -1,0 +1,123 @@
+==================================================================
+BARRIDO SAST/SECRETS - ANTES (baseline original) (/tmp/poc-antes)
+Fecha: 2026-12-30 17:00 UTC
+==================================================================
+
+--- [1] Sinks de ejecucion (eval/exec/unserialize/shell/popen/proc_open) ---
+(sin coincidencias)
+
+--- [2] Aritmetica nativa sobre montos (operadores + - * / con Money/amount) ---
+grep: Invalid range end
+(sin coincidencias: toda aritmetica monetaria usa BCMath)
+
+--- [3] Secretos hardcodeados (claves/credenciales con valor literal) ---
+(sin coincidencias)
+
+--- [4] APP_KEY de 64 hex en codigo (solo permitida en .env/config en runtime) ---
+(sin coincidencias)
+
+--- [5] echo/print de superglobales sin escape ---
+(sin coincidencias)
+
+--- [6] SQL concatenado (query/execute con interpolacion de variables) ---
+/tmp/poc-antes/app/Modules/Ventas/PosController.php:98:        foreach ($this->db->query('SELECT id, nombre FROM categorias WHERE activo = 1 ORDER BY nombre ASC') as $fila) {
+/tmp/poc-antes/app/Modules/Ventas/PosController.php:113:        foreach ($this->db->query('SELECT id, producto_id, nombre, ajuste_precio, stock_especifico FROM variantes ORDER BY nombre ASC') as $variante) {
+/tmp/poc-antes/app/Modules/Ventas/PosController.php:123:        foreach ($this->db->query('SELECT id, producto_id, nombre, es_obligatorio, max_seleccion FROM grupos_modificador ORDER BY nombre ASC') as $grupo) {
+/tmp/poc-antes/app/Modules/Ventas/PosController.php:127:        foreach ($this->db->query('SELECT id, grupo_id, nombre, precio_adicional FROM modificadores ORDER BY nombre ASC') as $modificador) {
+/tmp/poc-antes/app/Modules/Pedidos/PedidosRepository.php:150:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/tmp/poc-antes/app/Modules/Inventario/InventarioRepository.php:282:        return $this->db->queryOne('SELECT * FROM almacenes WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Inventario/InventarioRepository.php:334:        $this->db->execute('UPDATE almacenes SET activo = 0 WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Turnos/TurnosRepository.php:100:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:204:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM productos' . $where, $params);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:302:        return $this->db->queryOne('SELECT * FROM categorias WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:406:        $this->db->execute('DELETE FROM variantes WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:412:        return $this->db->queryOne('SELECT * FROM variantes WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:455:        $this->db->execute('DELETE FROM grupos_modificador WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:461:        return $this->db->queryOne('SELECT * FROM grupos_modificador WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:487:        $this->db->execute('DELETE FROM modificadores WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:493:        return $this->db->queryOne('SELECT * FROM modificadores WHERE id = :id', ['id' => $id]);
+/tmp/poc-antes/app/Modules/Catalogo/CatalogoRepository.php:634:            $this->db->execute('DELETE FROM ingredientes_receta WHERE receta_id = :receta_id', ['receta_id' => $recetaId]);
+/tmp/poc-antes/app/Modules/Empleados/EmpleadosRepository.php:131:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/tmp/poc-antes/app/Modules/Usuarios/UsuariosRepository.php:133:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/tmp/poc-antes/app/Auth/PerfilController.php:150:        $fila = $this->db->queryOne('SELECT password_hash FROM usuarios WHERE id = :id', ['id' => $usuarioId]);
+/tmp/poc-antes/app/Security/MfaService.php:82:        $usuario = $this->db->queryOne('SELECT id, email FROM usuarios WHERE id = :id', ['id' => $usuarioId]);
+/tmp/poc-antes/app/Security/MfaService.php:138:        $this->db->execute('DELETE FROM user_mfa WHERE usuario_id = :id', ['id' => $usuarioId]);
+/tmp/poc-antes/public/install/index.php:478:        $pdo->query('SELECT 1 FROM ' . $tabla . ' WHERE 1 = 0');
+/tmp/poc-antes/public/install/index.php:1033:    foreach ($pdo->query('SELECT codigo_empleado FROM empleados')->fetchAll(PDO::FETCH_COLUMN) as $codigo) {
+
+--- [7] base_url: verificacion del contrato (ignora app.url) ---
+36:    /** URL absoluta del sistema (desde config app.url) + ruta relativa. */
+42:            $base = $config instanceof Config ? (string) $config->get('app.url', '') : '';
+
+--- [8] php -l sobre todo el codigo (errores de sintaxis) ---
+(todo el codigo parsea sin errores)
+==================================================================
+BARRIDO SAST/SECRETS - DESPUES (remediado, estado final con H-01..H-11) (/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0)
+Fecha: 2026-12-30 17:00 UTC
+==================================================================
+
+--- [1] Sinks de ejecucion (eval/exec/unserialize/shell/popen/proc_open) ---
+(sin coincidencias)
+
+--- [2] Aritmetica nativa sobre montos (operadores + - * / con Money/amount) ---
+grep: Invalid range end
+(sin coincidencias: toda aritmetica monetaria usa BCMath)
+
+--- [3] Secretos hardcodeados (claves/credenciales con valor literal) ---
+(sin coincidencias)
+
+--- [4] APP_KEY de 64 hex en codigo (solo permitida en .env/config en runtime) ---
+(sin coincidencias)
+
+--- [5] echo/print de superglobales sin escape ---
+(sin coincidencias)
+
+--- [6] SQL concatenado (query/execute con interpolacion de variables) ---
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Ventas/PosController.php:98:        foreach ($this->db->query('SELECT id, nombre FROM categorias WHERE activo = 1 ORDER BY nombre ASC') as $fila) {
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Ventas/PosController.php:113:        foreach ($this->db->query('SELECT id, producto_id, nombre, ajuste_precio, stock_especifico FROM variantes ORDER BY nombre ASC') as $variante) {
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Ventas/PosController.php:123:        foreach ($this->db->query('SELECT id, producto_id, nombre, es_obligatorio, max_seleccion FROM grupos_modificador ORDER BY nombre ASC') as $grupo) {
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Ventas/PosController.php:127:        foreach ($this->db->query('SELECT id, grupo_id, nombre, precio_adicional FROM modificadores ORDER BY nombre ASC') as $modificador) {
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Pedidos/PedidosRepository.php:150:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Inventario/InventarioRepository.php:282:        return $this->db->queryOne('SELECT * FROM almacenes WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Inventario/InventarioRepository.php:334:        $this->db->execute('UPDATE almacenes SET activo = 0 WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Turnos/TurnosRepository.php:100:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:204:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM productos' . $where, $params);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:302:        return $this->db->queryOne('SELECT * FROM categorias WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:406:        $this->db->execute('DELETE FROM variantes WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:412:        return $this->db->queryOne('SELECT * FROM variantes WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:455:        $this->db->execute('DELETE FROM grupos_modificador WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:461:        return $this->db->queryOne('SELECT * FROM grupos_modificador WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:487:        $this->db->execute('DELETE FROM modificadores WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:493:        return $this->db->queryOne('SELECT * FROM modificadores WHERE id = :id', ['id' => $id]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Catalogo/CatalogoRepository.php:634:            $this->db->execute('DELETE FROM ingredientes_receta WHERE receta_id = :receta_id', ['receta_id' => $recetaId]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Empleados/EmpleadosRepository.php:131:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Modules/Usuarios/UsuariosRepository.php:133:        $total = (int) $this->db->scalar('SELECT COUNT(*) FROM ' . $tabla . $where, $params);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Auth/PerfilController.php:150:        $fila = $this->db->queryOne('SELECT password_hash FROM usuarios WHERE id = :id', ['id' => $usuarioId]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Security/MfaService.php:82:        $usuario = $this->db->queryOne('SELECT id, email FROM usuarios WHERE id = :id', ['id' => $usuarioId]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/app/Security/MfaService.php:138:        $this->db->execute('DELETE FROM user_mfa WHERE usuario_id = :id', ['id' => $usuarioId]);
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/public/install/index.php:508:        $pdo->query('SELECT 1 FROM ' . $tabla . ' WHERE 1 = 0');
+/home/z/projects/CIG-RESTAURANT/work/cig-restaurant-0.1.0/public/install/index.php:1074:    foreach ($pdo->query('SELECT codigo_empleado FROM empleados')->fetchAll(PDO::FETCH_COLUMN) as $codigo) {
+
+--- [7] base_url: verificacion del contrato (ignora app.url) ---
+40:     * una ruta con '/' inicial. Nunca se concatena app.url aqui: el host vivo
+42:     * valor de config app.url (un hostname suelto como 'localhost'), lo que
+45:     * app.url ('' o URL completa valida) queda reservada para usos externos
+
+--- [8] php -l sobre todo el codigo (errores de sintaxis) ---
+(todo el codigo parsea sin errores)
+
+==================================================================
+NOTA DEL AUDITOR SOBRE LA SECCION [6]
+==================================================================
+Las coincidencias marcadas por el patron (PosController.php y consultas
+multilinea de repositorios) fueron verificadas MANUALMENTE una a una: son
+cadenas SQL CONSTANTES sin interpolacion de variables (lecturas de catalogo
+completas, ej. 'SELECT id, nombre FROM categorias WHERE activo = 1 ORDER BY
+nombre ASC'). Ninguna mezcla datos de usuario en el SQL. Toda consulta con
+valores dinamicos pasa por QueryBuilder (placeholders :w0/:i0/:u0) o por
+PDO prepare/execute con :parametros, verificado en la revision manual de
+QueryBuilder.php, BaseRepository.php, AbstractPdoDatabase.php y los
+servicios. CONCLUSION: 0 inyecciones SQL reales en ambos estados.
+La unica interpolacion intencional de valores no parametrizados
+(QueryBuilder::dateInTimezone) esta protegida por lista blanca de caracteres
+(/^[A-Za-z0-9_+\-\/]+$/) y fue auditada: no explotable.

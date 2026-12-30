@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -196,15 +196,25 @@ final class VentasService
         $crearPedido = filter_var($datos['crear_pedido'] ?? false, FILTER_VALIDATE_BOOL);
 
         $resultado = $this->db->transactional(function () use (
-            $usuarioId, $sesion, $itemsResueltos, $pagosResueltos, $descuentoPromocion,
+            $usuarioId, $itemsResueltos, $pagosResueltos, $descuentoPromocion,
             $descuentoManual, $montoDescuento, $montoSubtotal, $montoIva, $montoTotal, $moneda,
             $tipoCambio, $propina, $clienteId, $mesaId, $crearPedido, $subtotalBruto
         ): array {
+            // Correccion TASK-PENTEST-001-30-12-2026: candado de caja + re-verificacion
+            // DENTRO de la transaccion. Serializa la venta contra un cierre de caja
+            // concurrente (que lee el resumen de efectivo y congela totales); sin
+            // esto, una venta confirmada entre el resumen y el UPDATE del cierre
+            // quedaria fisicamente en el cajon sin reflejarse en el esperado.
+            $this->caja->tomarCandado();
+            $sesionTx = $this->caja->sesionActiva();
+            if ($sesionTx === null) {
+                throw new ConflictException('Debe abrir caja antes de registrar ventas.');
+            }
             $numeroVenta = $this->ventas->siguienteNumeroVenta();
             $ventaId = $this->ventas->insertarVenta([
                 'numero_venta' => $numeroVenta,
                 'usuario_id' => $usuarioId,
-                'cierre_caja_id' => (string) $sesion['id'],
+                'cierre_caja_id' => (string) $sesionTx['id'],
                 'monto_subtotal' => $montoSubtotal->amount(),
                 'monto_descuento' => $montoDescuento->amount(),
                 'monto_iva' => $montoIva->amount(),
@@ -407,6 +417,14 @@ final class VentasService
 
         $estadoAnterior = ['estado' => (string) $venta['estado']];
         $this->db->transactional(function () use ($venta, $ventaId, $motivo, $usuarioId): void {
+            // Correccion TASK-PENTEST-001-30-12-2026: el chequeo de arriba vive
+            // fuera de la transaccion (ventana TOCTOU). DENTRO, con el candado de
+            // caja tomado, se re-verifica que la sesion de la venta siga abierta.
+            $this->caja->tomarCandado();
+            $cierreTx = $venta['cierre_caja_id'] !== null ? $this->caja->find((string) $venta['cierre_caja_id']) : null;
+            if ($cierreTx !== null && $cierreTx['fecha_cierre'] !== null) {
+                throw new ConflictException('No se puede anular una venta de una caja ya cerrada.');
+            }
             $this->ventas->update($ventaId, ['estado' => 'ANULADA']);
             $this->inventario->restaurarPorReferencia('VENTA', $ventaId, $usuarioId);
             if ($venta['cliente_id'] !== null && (string) $venta['cliente_id'] !== '') {

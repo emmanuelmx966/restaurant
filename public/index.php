@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -27,7 +27,12 @@ require_once dirname(__DIR__) . '/bootstrap/autoload.php';
 use Cig\Core\Config;
 use Cig\Core\Container;
 use Cig\Core\Env;
-use Cig\Core\Exceptions\HttpException;
+// Correccion TASK-PENTEST-001 (H-11): la excepcion vive en Cig\Core (el
+// archivo app/Core/Exceptions.php declara namespace Cig\Core), NO en
+// Cig\Core\Exceptions. Con el import anterior el catch (HttpException) nunca
+// coincidia y toda excepcion manejable (401/403/404/409/422/429) terminaba
+// en el catch (Throwable) como error 500 generico.
+use Cig\Core\HttpException;
 use Cig\Core\Request;
 use Cig\Core\Response;
 use Cig\Core\Router;

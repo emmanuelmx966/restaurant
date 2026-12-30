@@ -1,0 +1,3661 @@
+diff --git a/.env.example b/.env.example
+index 27c108c..4a77c42 100644
+--- a/.env.example
++++ b/.env.example
+@@ -4,8 +4,10 @@
+ # este archivo es la alternativa para despliegues manuales (ver docs/INSTALLATION.md).
+ 
+ # --- Aplicación ---
++# Nota (TASK-PENTEST-001): la URL del sistema vive en config/app.php (clave 'url'):
++# '' o una URL COMPLETA con esquema (https://cig.midominio.com), nunca un
++# hostname suelto. Esta variable APP_URL no se usa por el sistema.
+ APP_NAME="CIG RESTAURANT"
+-APP_URL=localhost
+ APP_TIMEZONE=America/Tijuana
+ APP_MONEDA=MXN
+ APP_TEMA=theme-light
+diff --git a/.htaccess b/.htaccess
+index 284805b..e14450a 100644
+--- a/.htaccess
++++ b/.htaccess
+@@ -10,7 +10,7 @@
+ # distribución no autorizada está estrictamente prohibida.
+ # @version 0.1.0
+ # @creation date 2026-12-30
+-# @latest edition 2026-12-30
++# @latest edition 2026-12-31
+ 
+ # Raiz del proyecto: todo el trafico publico se sirve desde public/.
+ <IfModule mod_rewrite.c>
+@@ -19,12 +19,17 @@
+     RewriteRule ^(.*)$ public/$1 [L]
+ </IfModule>
+ 
+-# Bloqueo absoluto de directorios sensibles si el docroot apuntara aquí por error.
+-<DirectoryMatch "^(app|config|database|views|tests|docs|bootstrap)$">
+-    Require all denied
+-</DirectoryMatch>
++# Bloqueo absoluto de directorios sensibles si el docroot apuntara aqui por
++# error. Correccion TASK-PENTEST-001-30-12-2026: DirectoryMatch es invalido en
++# contexto .htaccess (Apache responde 500 para TODAS las peticiones); se
++# bloquea con reglas de reescritura, validas en este contexto, y se agregan
++# vendor/, coverage/ y download/ a la lista.
++<IfModule mod_rewrite.c>
++    RewriteEngine On
++    RewriteRule ^(app|bootstrap|config|database|docs|tests|views|vendor|coverage|download)(/|$|\.php$) - [F]
++</IfModule>
+ 
+-# Prohibir lectura de archivos de configuración y entornos.
+-<FilesMatch "^(\.env|composer\.(json|lock)|phpunit\.xml)$">
++# Prohibir lectura de archivos de configuración, entornos y registros.
++<FilesMatch "^(\.env.*|composer\.(json|lock|phar)|phpunit\.xml|install\.log|.*\.sql)$">
+     Require all denied
+ </FilesMatch>
+diff --git a/app/Core/Response.php b/app/Core/Response.php
+index 71daa3e..dc7a481 100644
+--- a/app/Core/Response.php
++++ b/app/Core/Response.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -61,12 +61,21 @@ final class Response
+         return new self('', 204);
+     }
+ 
+-    /** Archivo descargable con hash de integridad opcional en cabecera. */
++    /**
++     * Archivo descargable con hash de integridad opcional en cabecera.
++     *
++     * El nombre de archivo se sanea (TASK-PENTEST-001-30-12-2026): se eliminan
++     * comillas, barras invertidas y caracteres de control (CRLF incluido)
++     * antes de interpolarse en Content-Disposition. PHP ya rechaza cabeceras
++     * con saltos de linea; esta guarda es defensa en profundidad para
++     * valores que lleguen de otros origenes.
++     */
+     public static function download(string $content, string $filename, string $mime, ?string $sha256 = null): self
+     {
++        $nombreSeguro = (string) preg_replace('~[\x00-\x1F\x7F"/\\\\]~', '', $filename);
+         $headers = [
+             'Content-Type' => $mime,
+-            'Content-Disposition' => 'attachment; filename="' . str_replace('"', '', $filename) . '"',
++            'Content-Disposition' => 'attachment; filename="' . $nombreSeguro . '"',
+             'Content-Length' => (string) strlen($content),
+             'Cache-Control' => 'private, no-store',
+             'X-Content-Type-Options' => 'nosniff',
+diff --git a/app/Core/helpers.php b/app/Core/helpers.php
+index 8987b3c..9bb1ffc 100644
+--- a/app/Core/helpers.php
++++ b/app/Core/helpers.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -33,16 +33,21 @@ if (!function_exists('Cig\Core\e')) {
+ }
+ 
+ if (!function_exists('Cig\Core\base_url')) {
+-    /** URL absoluta del sistema (desde config app.url) + ruta relativa. */
++    /**
++     * Ruta absoluta relativa a la raiz del dominio para $path (ej. '/ventas').
++     *
++     * Correccion de seguridad (TASK-PENTEST-001-30-12-2026): devuelve SIEMPRE
++     * una ruta con '/' inicial. Nunca se concatena app.url aqui: el host vivo
++     * de la peticion HTTP resuelve el dominio. Versiones anteriores pegaban el
++     * valor de config app.url (un hostname suelto como 'localhost'), lo que
++     * producia rutas relativas rotas ('localhost/ventas' resuelto por el
++     * navegador como /localhost/ventas) en TODOS los enlaces y redirecciones.
++     * app.url ('' o URL completa valida) queda reservada para usos externos
++     * (documentacion, enlaces absolutos), nunca para enrutar.
++     */
+     function base_url(string $path = ''): string
+     {
+-        static $base = null;
+-        if ($base === null) {
+-            $config = $GLOBALS['__cig_config'] ?? null;
+-            $base = $config instanceof Config ? (string) $config->get('app.url', '') : '';
+-        }
+-        $path = '/' . ltrim($path, '/');
+-        return ($base === '' ? '' : rtrim($base, '/')) . $path;
++        return '/' . ltrim($path, '/');
+     }
+ }
+ 
+diff --git a/app/Modules/Caja/CajaRepository.php b/app/Modules/Caja/CajaRepository.php
+index 5ed7c28..9501805 100644
+--- a/app/Modules/Caja/CajaRepository.php
++++ b/app/Modules/Caja/CajaRepository.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -25,6 +25,7 @@ use Cig\Core\Database\DatabaseInterface;
+ use Cig\Core\Database\QueryBuilder;
+ use Cig\Core\Money;
+ use Cig\Modules\Ventas\VentasRepository;
++use Closure;
+ use function Cig\Core\new_id;
+ use function Cig\Core\now_utc;
+ 
+@@ -38,6 +39,14 @@ use function Cig\Core\now_utc;
+  */
+ final class CajaRepository extends BaseRepository
+ {
++    /**
++     * Candado asesor de la caja (correccion TASK-PENTEST-001-30-12-2026):
++     * serializa apertura, cierre, registro de ventas y anulaciones entre
++     * peticiones concurrentes. Espacio 910xxx reservado a folios/candados
++     * del sistema (VENTAS usa 910010).
++     */
++    public const LOCK_CAJA = 910020;
++
+     /** cierres_caja usa fecha_apertura/fecha_cierre, no creado_en/actualizado_en. */
+     protected bool $conTimestamps = false;
+ 
+@@ -49,6 +58,50 @@ final class CajaRepository extends BaseRepository
+         parent::__construct($db, $qb, 'cierres_caja');
+     }
+ 
++    /**
++     * Toma el candado asesor de la caja. Requiere transaccion activa del
++     * llamador (pg_advisory_xact_lock se libera en el commit/rollback; el
++     * GET_LOCK de MySQL vive hasta el cierre de la conexion al final de la
++     * peticion). SQLite es no-op (pruebas de un solo proceso).
++     */
++    public function tomarCandado(): void
++    {
++        $this->qb->advisoryLock(self::LOCK_CAJA);
++    }
++
++    /**
++     * Ejecuta $fn dentro de una transaccion propia con el candado de caja
++     * tomado. Es el punto de serializacion de apertura y cierre.
++     *
++     * @template T
++     * @param Closure(): T $fn
++     * @return T
++     */
++    public function conCandado(Closure $fn): mixed
++    {
++        return $this->db->transactional(function () use ($fn): mixed {
++            $this->qb->advisoryLock(self::LOCK_CAJA);
++            return $fn();
++        });
++    }
++
++    /**
++     * Apertura serializada: candado + re-verificacion DENTRO de la transaccion.
++     * Dos aperturas simultaneas ya no pueden crear dos sesiones activas
++     * (la comprobacion previa fuera de transaccion tenia una ventana TOCTOU).
++     *
++     * @param array<string, mixed> $datos INSERT INTO cierres_caja
++     */
++    public function abrirConCandado(array $datos): string
++    {
++        return $this->conCandado(function () use ($datos): string {
++            if ($this->sesionActiva() !== null) {
++                throw new ConflictException('Ya existe una caja abierta.');
++            }
++            return $this->insertarCierre($datos);
++        });
++    }
++
+     /**
+      * CONTRATO (seccion 7): sesion de caja activa (fecha_cierre IS NULL) o
+      * null. El servicio garantiza que a lo sumo exista una (la apertura
+@@ -77,12 +130,24 @@ final class CajaRepository extends BaseRepository
+     /**
+      * Congela el cierre: totales finales + fecha_cierre = now UTC.
+      *
++     * Correccion TASK-PENTEST-001-30-12-2026: el UPDATE exige que la sesion
++     * SIGA abierta (fecha_cierre IS NULL) y verifica las filas afectadas; si
++     * otra peticion cerro primero, lanza ConflictException en lugar de
++     * sobrescribir silenciosamente el cierre ya congelado.
++     *
+      * @param array<string, mixed> $totales columnas finales del cierre
+      */
+     public function cerrarCierre(string $id, array $totales): void
+     {
+         $totales['fecha_cierre'] = now_utc();
+-        $this->update($id, $totales);
++        [$sql, $params] = $this->qb->update(
++            $this->table,
++            $totales,
++            ['id' => $id, 'fecha_cierre IS' => null]
++        );
++        if ($this->db->execute($sql, $params) !== 1) {
++            throw new ConflictException('La sesión de caja ya fue cerrada por otra petición.');
++        }
+     }
+ 
+     /**
+diff --git a/app/Modules/Caja/CajaService.php b/app/Modules/Caja/CajaService.php
+index a2b810e..584a6a1 100644
+--- a/app/Modules/Caja/CajaService.php
++++ b/app/Modules/Caja/CajaService.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -87,7 +87,10 @@ final class CajaService
+             ]);
+         }
+ 
+-        $id = $this->caja->insertarCierre([
++        // Correccion TASK-PENTEST-001-30-12-2026: candado asesor + re-verificacion
++        // dentro de la transaccion. La comprobacion de arriba es solo UX rapida;
++        // la autoritativa (contra dos aperturas simultaneas) es la de adentro.
++        $id = $this->caja->abrirConCandado([
+             'usuario_id' => $usuarioId,
+             'apertura_mxn' => $aperturaMonedaMxn->amount(),
+             'apertura_usd' => $aperturaMonedaUsd->amount(),
+@@ -171,6 +174,14 @@ final class CajaService
+      * app.caja.tolerancia_porcentaje) y exige autorizacion de gerencia si se
+      * excede. Devuelve el cierre con su desglose.
+      *
++     * Correccion TASK-PENTEST-001-30-12-2026: resumen, calculo, tolerancia,
++     * autorizacion y UPDATE corren TODOS dentro de una transaccion con el
++     * candado asesor de caja (CajaRepository::conCandado). Antes el resumen
++     * se leia fuera de la transaccion y sin candado, lo que permitia que una
++     * venta o gasto simultaneo alterara el efectivo real sin quedar reflejado
++     * en el cierre congelado (condicion de carrera TOCTOU), y que dos
++     * peticiones de cierre sobrescribieran el resultado de la primera.
++     *
+      * @return array<string, mixed>
+      */
+     public function cierre(
+@@ -184,104 +195,111 @@ final class CajaService
+         if ($sesion === null) {
+             throw new ConflictException('No hay una sesión de caja abierta para cerrar.');
+         }
+-        $cierreId = (string) $sesion['id'];
+ 
+-        // Resumen vivo: ventas efectivo (por pago, via VentasRepository) y gastos.
+-        $resumen = $this->caja->resumen($cierreId);
+-        $aperturaMxn = Money::fromString((string) $sesion['apertura_mxn']);
+-        $aperturaUsd = Money::fromString((string) $sesion['apertura_usd']);
+-        $ventasMxn = Money::fromString($resumen['ventas_efectivo_mxn']);
+-        $ventasUsd = Money::fromString($resumen['ventas_efectivo_usd']);
+-        $gastosMxn = Money::fromString($resumen['gastos_mxn']);
+-        $gastosUsd = Money::fromString($resumen['gastos_usd']);
++        $resultado = $this->caja->conCandado(
++            function () use ($efectivoRealMxn, $efectivoRealUsd, $notas, $passwordAutorizacion): array {
++                // Re-verificacion AUTORITATIVA dentro del candado: otra peticion
++                // pudo cerrar la sesion entre la comprobacion de arriba y aqui.
++                $sesion = $this->caja->sesionActiva();
++                if ($sesion === null) {
++                    throw new ConflictException('La sesión de caja fue cerrada por otra petición.');
++                }
++                $cierreId = (string) $sesion['id'];
+ 
+-        // Calculo puro por moneda (negativo teorico permitido, documentado).
+-        $esperadoMxn = $aperturaMxn->add($ventasMxn)->subtract($gastosMxn);
+-        $esperadoUsd = $aperturaUsd->add($ventasUsd)->subtract($gastosUsd);
+-        $realMxn = Money::fromString($efectivoRealMxn);
+-        $realUsd = Money::fromString($efectivoRealUsd);
+-        $diferenciaMxn = $realMxn->subtract($esperadoMxn);
+-        $diferenciaUsd = $realUsd->subtract($esperadoUsd);
++                // Resumen vivo: ventas efectivo (por pago, via VentasRepository) y gastos.
++                $resumen = $this->caja->resumen($cierreId);
++                $aperturaMxn = Money::fromString((string) $sesion['apertura_mxn']);
++                $aperturaUsd = Money::fromString((string) $sesion['apertura_usd']);
++                $ventasMxn = Money::fromString($resumen['ventas_efectivo_mxn']);
++                $ventasUsd = Money::fromString($resumen['ventas_efectivo_usd']);
++                $gastosMxn = Money::fromString($resumen['gastos_mxn']);
++                $gastosUsd = Money::fromString($resumen['gastos_usd']);
+ 
+-        // Tolerancia: ABS(diferencia) > ABS(esperado) * tolerancia/100 en
+-        // cualquiera de las dos monedas exige autorizacion de gerencia.
+-        $tolerancia = (string) $this->config->get('app.caja.tolerancia_porcentaje', '1.00');
+-        $factorTolerancia = bcdiv($tolerancia, '100', 6);
+-        $excedeMxn = Money::compare($diferenciaMxn->absolute(), $esperadoMxn->absolute()->multiply($factorTolerancia)) === 1;
+-        $excedeUsd = Money::compare($diferenciaUsd->absolute(), $esperadoUsd->absolute()->multiply($factorTolerancia)) === 1;
+-        $excede = $excedeMxn || $excedeUsd;
++                // Calculo puro por moneda (negativo teorico permitido, documentado).
++                $esperadoMxn = $aperturaMxn->add($ventasMxn)->subtract($gastosMxn);
++                $esperadoUsd = $aperturaUsd->add($ventasUsd)->subtract($gastosUsd);
++                $realMxn = Money::fromString($efectivoRealMxn);
++                $realUsd = Money::fromString($efectivoRealUsd);
++                $diferenciaMxn = $realMxn->subtract($esperadoMxn);
++                $diferenciaUsd = $realUsd->subtract($esperadoUsd);
+ 
+-        $autorizador = null;
+-        if ($excede) {
+-            $autorizador = ($passwordAutorizacion !== null && $passwordAutorizacion !== '')
+-                ? $this->autorizadorValido($passwordAutorizacion)
+-                : null;
+-            if ($autorizador === null) {
+-                throw new ForbiddenException(
+-                    'La diferencia excede la tolerancia; se requiere autorización de gerencia (contraseña de un administrador o gerente activo).'
+-                );
+-            }
+-        }
++                // Tolerancia: ABS(diferencia) > ABS(esperado) * tolerancia/100 en
++                // cualquiera de las dos monedas exige autorizacion de gerencia.
++                $tolerancia = (string) $this->config->get('app.caja.tolerancia_porcentaje', '1.00');
++                $factorTolerancia = bcdiv($tolerancia, '100', 6);
++                $excedeMxn = Money::compare($diferenciaMxn->absolute(), $esperadoMxn->absolute()->multiply($factorTolerancia)) === 1;
++                $excedeUsd = Money::compare($diferenciaUsd->absolute(), $esperadoUsd->absolute()->multiply($factorTolerancia)) === 1;
++                $excede = $excedeMxn || $excedeUsd;
+ 
+-        // Sello de no repudio en notas_cierre (el esquema no tiene columna
+-        // propia; la identidad queda tambien en registro_auditoria).
+-        $notasFinales = $notas !== null ? trim($notas) : '';
+-        if ($autorizador !== null) {
+-            $sello = sprintf('Autorizado por %s (%s)', (string) $autorizador['email'], (string) $autorizador['rol']);
+-            $notasFinales = $notasFinales !== '' ? $sello . ' | ' . $notasFinales : $sello;
+-        }
++                $autorizador = null;
++                if ($excede) {
++                    $autorizador = ($passwordAutorizacion !== null && $passwordAutorizacion !== '')
++                        ? $this->autorizadorValido($passwordAutorizacion)
++                        : null;
++                    if ($autorizador === null) {
++                        throw new ForbiddenException(
++                            'La diferencia excede la tolerancia; se requiere autorización de gerencia (contraseña de un administrador o gerente activo).'
++                        );
++                    }
++                }
+ 
+-        $this->db->transactional(function () use (
+-            $cierreId, $ventasMxn, $ventasUsd, $gastosMxn, $gastosUsd,
+-            $esperadoMxn, $esperadoUsd, $realMxn, $realUsd, $diferenciaMxn, $diferenciaUsd, $notasFinales
+-        ): void {
+-            $this->caja->cerrarCierre($cierreId, [
+-                'total_ventas_efectivo_mxn' => $ventasMxn->amount(),
+-                'total_ventas_efectivo_usd' => $ventasUsd->amount(),
+-                'total_gastos_mxn' => $gastosMxn->amount(),
+-                'efectivo_esperado_mxn' => $esperadoMxn->amount(),
+-                'efectivo_esperado_usd' => $esperadoUsd->amount(),
+-                'efectivo_real_mxn' => $realMxn->amount(),
+-                'efectivo_real_usd' => $realUsd->amount(),
+-                'diferencia_mxn' => $diferenciaMxn->amount(),
+-                'diferencia_usd' => $diferenciaUsd->amount(),
+-                'notas_cierre' => $notasFinales !== '' ? $notasFinales : null,
+-            ]);
+-        });
++                // Sello de no repudio en notas_cierre (el esquema no tiene columna
++                // propia; la identidad queda tambien en registro_auditoria).
++                $notasFinales = $notas !== null ? trim($notas) : '';
++                if ($autorizador !== null) {
++                    $sello = sprintf('Autorizado por %s (%s)', (string) $autorizador['email'], (string) $autorizador['rol']);
++                    $notasFinales = $notasFinales !== '' ? $sello . ' | ' . $notasFinales : $sello;
++                }
++
++                $this->caja->cerrarCierre($cierreId, [
++                    'total_ventas_efectivo_mxn' => $ventasMxn->amount(),
++                    'total_ventas_efectivo_usd' => $ventasUsd->amount(),
++                    'total_gastos_mxn' => $gastosMxn->amount(),
++                    'efectivo_esperado_mxn' => $esperadoMxn->amount(),
++                    'efectivo_esperado_usd' => $esperadoUsd->amount(),
++                    'efectivo_real_mxn' => $realMxn->amount(),
++                    'efectivo_real_usd' => $realUsd->amount(),
++                    'diferencia_mxn' => $diferenciaMxn->amount(),
++                    'diferencia_usd' => $diferenciaUsd->amount(),
++                    'notas_cierre' => $notasFinales !== '' ? $notasFinales : null,
++                ]);
++
++                return [
++                    'cierre_id' => $cierreId,
++                    'excede' => $excede,
++                    'autorizador' => $autorizador,
++                    'montos' => [
++                        'ventas_efectivo_mxn' => $ventasMxn->amount(),
++                        'ventas_efectivo_usd' => $ventasUsd->amount(),
++                        'gastos_mxn' => $gastosMxn->amount(),
++                        'gastos_usd' => $gastosUsd->amount(),
++                        'esperado_mxn' => $esperadoMxn->amount(),
++                        'esperado_usd' => $esperadoUsd->amount(),
++                        'diferencia_mxn' => $diferenciaMxn->amount(),
++                        'diferencia_usd' => $diferenciaUsd->amount(),
++                    ],
++                ];
++            }
++        );
+ 
+         $this->audit->log(
+             'CAJA_CIERRE',
+             'CIERRE_CAJA',
+-            $cierreId,
++            (string) $resultado['cierre_id'],
+             ['estado' => 'ABIERTA'],
++            array_merge(['estado' => 'CERRADA'], $resultado['montos']),
+             [
+-                'estado' => 'CERRADA',
+-                'efectivo_esperado_mxn' => $esperadoMxn->amount(),
+-                'efectivo_esperado_usd' => $esperadoUsd->amount(),
+-                'efectivo_real_mxn' => $realMxn->amount(),
+-                'efectivo_real_usd' => $realUsd->amount(),
+-                'diferencia_mxn' => $diferenciaMxn->amount(),
+-                'diferencia_usd' => $diferenciaUsd->amount(),
+-            ],
+-            [
+-                'excede_tolerancia' => $excede,
+-                'autorizado_por' => $autorizador !== null ? (string) $autorizador['email'] : null,
++                'excede_tolerancia' => $resultado['excede'],
++                'autorizado_por' => $resultado['autorizador'] !== null ? (string) $resultado['autorizador']['email'] : null,
+                 'cerrado_por' => $usuarioId,
+             ]
+         );
+ 
+-        $cierre = $this->caja->findOrFail($cierreId);
+-        $cierre['desglose'] = [
+-            'ventas_efectivo_mxn' => $ventasMxn->amount(),
+-            'ventas_efectivo_usd' => $ventasUsd->amount(),
+-            'gastos_mxn' => $gastosMxn->amount(),
+-            'gastos_usd' => $gastosUsd->amount(),
+-            'esperado_mxn' => $esperadoMxn->amount(),
+-            'esperado_usd' => $esperadoUsd->amount(),
+-            'diferencia_mxn' => $diferenciaMxn->amount(),
+-            'diferencia_usd' => $diferenciaUsd->amount(),
+-            'autorizado_por' => $autorizador !== null ? (string) $autorizador['email'] : null,
+-        ];
++        $cierre = $this->caja->findOrFail((string) $resultado['cierre_id']);
++        $cierre['desglose'] = $resultado['montos'];
++        $cierre['desglose']['autorizado_por'] = $resultado['autorizador'] !== null
++            ? (string) $resultado['autorizador']['email']
++            : null;
+         return $cierre;
+     }
+ 
+diff --git a/app/Modules/Configuracion/ConfiguracionController.php b/app/Modules/Configuracion/ConfiguracionController.php
+index 191beef..2b75a3d 100644
+--- a/app/Modules/Configuracion/ConfiguracionController.php
++++ b/app/Modules/Configuracion/ConfiguracionController.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -220,7 +220,10 @@ final class ConfiguracionController
+         }
+ 
+         $reglas = [
+-            'url' => 'max_bytes:255|regex:/^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(:[0-9]{1,5})?$/',
++            // URL publica del sistema: '' o URL COMPLETA con esquema http/https
++            // (verificacion fina abajo). Nunca un hostname suelto: era el valor
++            // que producia rutas internas rotas al concatenarse (TASK-PENTEST-001).
++            'url' => 'max_bytes:255',
+             'timezone' => 'max_bytes:64',
+             'moneda' => 'in:MXN,USD',
+             'tema' => 'max_bytes:64',
+@@ -271,6 +274,17 @@ final class ConfiguracionController
+                 $errores[$clave] = [$mensaje];
+             }
+         }
++        // URL del sistema (correccion TASK-PENTEST-001): '' o URL COMPLETA con
++        // esquema http/https; el hostname suelto que producia las rutas rotas
++        // '/localhost/...' se rechaza en el mismo lote de errores.
++        if (array_key_exists('url', $validados)) {
++            $url = trim((string) $validados['url']);
++            if ($url !== ''
++                && preg_match('~^https?://[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*(?::\d{1,5})?$~i', $url) !== 1
++            ) {
++                $errores['url'] = ['La URL del sistema debe ser una URL completa con http:// o https:// (por ejemplo https://cig.midominio.com) o estar vacía.'];
++            }
++        }
+         if ($errores !== []) {
+             throw new ValidationException('Datos de configuración inválidos.', $errores);
+         }
+diff --git a/app/Modules/Ventas/VentasService.php b/app/Modules/Ventas/VentasService.php
+index 43b3317..ed9ec4c 100644
+--- a/app/Modules/Ventas/VentasService.php
++++ b/app/Modules/Ventas/VentasService.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -196,15 +196,25 @@ final class VentasService
+         $crearPedido = filter_var($datos['crear_pedido'] ?? false, FILTER_VALIDATE_BOOL);
+ 
+         $resultado = $this->db->transactional(function () use (
+-            $usuarioId, $sesion, $itemsResueltos, $pagosResueltos, $descuentoPromocion,
++            $usuarioId, $itemsResueltos, $pagosResueltos, $descuentoPromocion,
+             $descuentoManual, $montoDescuento, $montoSubtotal, $montoIva, $montoTotal, $moneda,
+             $tipoCambio, $propina, $clienteId, $mesaId, $crearPedido, $subtotalBruto
+         ): array {
++            // Correccion TASK-PENTEST-001-30-12-2026: candado de caja + re-verificacion
++            // DENTRO de la transaccion. Serializa la venta contra un cierre de caja
++            // concurrente (que lee el resumen de efectivo y congela totales); sin
++            // esto, una venta confirmada entre el resumen y el UPDATE del cierre
++            // quedaria fisicamente en el cajon sin reflejarse en el esperado.
++            $this->caja->tomarCandado();
++            $sesionTx = $this->caja->sesionActiva();
++            if ($sesionTx === null) {
++                throw new ConflictException('Debe abrir caja antes de registrar ventas.');
++            }
+             $numeroVenta = $this->ventas->siguienteNumeroVenta();
+             $ventaId = $this->ventas->insertarVenta([
+                 'numero_venta' => $numeroVenta,
+                 'usuario_id' => $usuarioId,
+-                'cierre_caja_id' => (string) $sesion['id'],
++                'cierre_caja_id' => (string) $sesionTx['id'],
+                 'monto_subtotal' => $montoSubtotal->amount(),
+                 'monto_descuento' => $montoDescuento->amount(),
+                 'monto_iva' => $montoIva->amount(),
+@@ -407,6 +417,14 @@ final class VentasService
+ 
+         $estadoAnterior = ['estado' => (string) $venta['estado']];
+         $this->db->transactional(function () use ($venta, $ventaId, $motivo, $usuarioId): void {
++            // Correccion TASK-PENTEST-001-30-12-2026: el chequeo de arriba vive
++            // fuera de la transaccion (ventana TOCTOU). DENTRO, con el candado de
++            // caja tomado, se re-verifica que la sesion de la venta siga abierta.
++            $this->caja->tomarCandado();
++            $cierreTx = $venta['cierre_caja_id'] !== null ? $this->caja->find((string) $venta['cierre_caja_id']) : null;
++            if ($cierreTx !== null && $cierreTx['fecha_cierre'] !== null) {
++                throw new ConflictException('No se puede anular una venta de una caja ya cerrada.');
++            }
+             $this->ventas->update($ventaId, ['estado' => 'ANULADA']);
+             $this->inventario->restaurarPorReferencia('VENTA', $ventaId, $usuarioId);
+             if ($venta['cliente_id'] !== null && (string) $venta['cliente_id'] !== '') {
+diff --git a/app/bindings.php b/app/bindings.php
+index 38c7d0e..fa9443f 100644
+--- a/app/bindings.php
++++ b/app/bindings.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -39,6 +39,11 @@ return [
+         $c->make(Config::class)
+     ),
+     QueryBuilder::class => static fn (Container $c): QueryBuilder => new QueryBuilder(
+-        (string) $c->make(Config::class)->get('database.driver', 'mysql')
++        (string) $c->make(Config::class)->get('database.driver', 'mysql'),
++        // Correccion TASK-PENTEST-001 (H-10): sin la conexion inyectada,
++        // advisoryLock()/advisoryUnlock() lanzan RuntimeException en MySQL y
++        // PostgreSQL: los candados asesores de folios de venta (protocolo
++        // preexistente) y de caja quedaban inoperativos en produccion.
++        $c->make(DatabaseInterface::class)
+     ),
+ ];
+diff --git a/bootstrap/autoload.php b/bootstrap/autoload.php
+index eb620df..2e6d1b4 100644
+--- a/bootstrap/autoload.php
++++ b/bootstrap/autoload.php
+@@ -12,11 +12,22 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+ 
++/*
++ * Guarda anti-acceso directo (TASK-PENTEST-001-30-12-2026): si un despliegue
++ * apuntara el docroot a la raiz del proyecto, evita ejecutar este archivo por
++ * HTTP. En CLI (pruebas) y en inclusiones normales no tiene efecto.
++ */
++if (PHP_SAPI !== 'cli' && isset($_SERVER['SCRIPT_FILENAME'])
++    && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {
++    http_response_code(404);
++    exit('No encontrado.');
++}
++
+ /**
+  * Cargador PSR-4 de respaldo para entornos sin `composer install`.
+  *
+diff --git a/composer.json b/composer.json
+index 634a6c9..be9af15 100644
+--- a/composer.json
++++ b/composer.json
+@@ -3,7 +3,7 @@
+     "description": "CIG RESTAURANT - Sistema de Gestion Integral en PHP nativo, agnostico a base de datos (MySQL y PostgreSQL)",
+     "type": "project",
+     "license": "Proprietary",
+-    "version": "0.1.0-beta",
++    "version": "0.1.0",
+     "authors": [
+         {
+             "name": "Emmanuel Caballero De La Rosa",
+@@ -20,7 +20,7 @@
+         "ext-ctype": "*"
+     },
+     "require-dev": {
+-        "phpunit/phpunit": "^10.5 || ^11.0"
++        "phpunit/phpunit": "^11.5.50"
+     },
+     "autoload": {
+         "psr-4": {
+diff --git a/composer.lock b/composer.lock
+index 098ee41..67d0b39 100644
+--- a/composer.lock
++++ b/composer.lock
+@@ -4,7 +4,7 @@
+         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+         "This file is @generated automatically"
+     ],
+-    "content-hash": "29d7a90ca546b830abb7f93e1772ef36",
++    "content-hash": "62f08fc3ac10367021fde4e267cb3f75",
+     "packages": [],
+     "packages-dev": [
+         {
+diff --git a/config/app.php b/config/app.php
+index 0f7088c..4f222b6 100644
+--- a/config/app.php
++++ b/config/app.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -28,8 +28,13 @@ return [
+     // Nombre visible del sistema.
+     'name' => 'CIG RESTAURANT',
+ 
+-    // URL base del sistema: dominio, IP o localhost (sin esquema ni puerto 80).
+-    // Ejemplos validos: 'localhost', '192.168.1.10', 'cig.midominio.com', 'cig.midominio.com:8443'
++    // URL publica del sistema, usada solo para referencias externas (documentos,
++    // manuales, enlaces absolutos). NO se usa para enrutar: base_url() siempre
++    // devuelve rutas relativas a la raiz del dominio (correccion TASK-PENTEST-001).
++    // Valores validos: '' (vacio) o una URL COMPLETA con esquema.
++    // Ejemplos validos: '', 'http://localhost', 'http://192.168.1.10:8080', 'https://cig.midominio.com'
++    // PROHIBIDO un hostname suelto ('localhost', 'cig.midominio.com'): produce
++    // rutas rotas si se concatena a rutas internas.
+     'url' => '',
+ 
+     // Zona horaria de la instalación (IANA). Se usa para presentacion y para
+diff --git a/docs/INSTALLATION.md b/docs/INSTALLATION.md
+index 4e4c84f..956f6b8 100644
+--- a/docs/INSTALLATION.md
++++ b/docs/INSTALLATION.md
+@@ -11,7 +11,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+ -->
+ 
+ # Guía de Instalación - CIG RESTAURANT v0.1.0-beta
+@@ -88,9 +88,10 @@ redirige ahí automáticamente. Los 5 pasos (implementados en
+    `database/seeds/001_seed.sql` si sus ids no existen. Idempotente: al reintentar
+    tras un fallo, los archivos ya aplicados se omiten (registro en
+    `migrations_log` y verificación de tablas existentes).
+-3. **Configuración del sistema** (paso 3 de 5): URL del sistema (sin esquema ni
+-   ruta: `localhost`, `192.168.1.10`, `cig.midominio.com`,
+-   `cig.midominio.com:8443`), zona horaria IANA y moneda base (MXN/USD). Escribe
++3. **Configuración del sistema** (paso 3 de 5): URL del sistema (COMPLETA con
++   esquema: `http://localhost`, `http://192.168.1.10:8080`,
++   `https://cig.midominio.com`; desde TASK-PENTEST-001 se rechaza el hostname
++   suelto), zona horaria IANA y moneda base (MXN/USD). Escribe
+    `config/app.php` (permisos 0600) y genera la `APP_KEY` en `.env` (0600).
+ 4. **Usuario administrador** (paso 4 de 5): nombre (>= 3 caracteres), apellido
+    paterno, correo, contraseña (8-72 bytes, al menos una letra y un número,
+@@ -215,7 +216,7 @@ redirige ahí automáticamente. Los 5 pasos (implementados en
+ | Variable | Por defecto | Descripción |
+ | --- | --- | --- |
+ | `APP_NAME` | `CIG RESTAURANT` | Nombre visible del sistema |
+-| `APP_URL` | `localhost` | URL base (host, sin esquema; el instalador la escribe en `config/app.php`) |
++| `APP_URL` | (no usada) | La URL del sistema vive en `config/app.php` (clave `url`): '' o URL completa con esquema, nunca un hostname suelto |
+ | `APP_TIMEZONE` | `America/Tijuana` | Zona horaria IANA de la instalación |
+ | `APP_MONEDA` | `MXN` | Moneda base del negocio (MXN/USD) |
+ | `APP_TEMA` | `theme-light` | Tema visual por defecto |
+@@ -251,7 +252,7 @@ fuente de `APP_KEY` y `APP_DEBUG`.
+ 1. Inicie sesión en `/login` con el administrador creado.
+ 2. Configure la política MFA por rol: la política vive en la tabla `mfa_config`
+    (sembrada con `requerido = FALSE` para los cinco roles); el módulo
+-   Configuración (en construcción) la expondrá en `/configuracion` con
++   Configuración la expone en `/configuracion` con
+    `GET|PUT /api/configuracion/mfa`. Cada usuario activa su propio MFA desde
+    `/perfil` (QR + código).
+ 3. Dé de alta al menos una categoría y productos en `/api/catalogo/...`.
+diff --git a/public/.htaccess b/public/.htaccess
+index c11c574..b54464f 100644
+--- a/public/.htaccess
++++ b/public/.htaccess
+@@ -10,7 +10,7 @@
+ # distribucion no autorizada esta estrictamente prohibida.
+ # @version 0.1.0
+ # @creation date 2026-12-30
+-# @latest edition 2026-12-30
++# @latest edition 2026-12-31
+ 
+ # Enrutado al front controller unico (Apache 2.4+).
+ <IfModule mod_rewrite.c>
+@@ -21,11 +21,11 @@
+     RewriteRule ^ - [L]
+ 
+     # Archivos estaticos se sirven directamente.
+-    RewriteCond %{REQUEST_FILENAME} -f [OR]
+-    RewriteCond %{REQUEST_FILENAME} -d
++    RewriteCond %{REQUEST_FILENAME} -f
+     RewriteRule ^ - [L]
+ 
+-    # Todo lo demas va al front controller.
++    # Todo lo demas (incluidos directorios, para impedir el listado sin
++    # depender de "Options -Indexes") va al front controller.
+     RewriteRule ^ index.php [L]
+ </IfModule>
+ 
+@@ -34,4 +34,9 @@
+     Header always set X-Content-Type-Options "nosniff"
+     Header always set X-Frame-Options "DENY"
+     Header always set Referrer-Policy "strict-origin-when-cross-origin"
++    # CSP con 'unsafe-inline' para script/style (las vistas usan bloques
++    # <script>/<style> inline con literales). Conexiones solo al propio origen
++    # (connect-src 'self') y enmarcado prohibido (frame-ancestors 'none').
++    # Endurecimiento futuro: nonces por peticion para eliminar 'unsafe-inline'.
++    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+ </IfModule>
+diff --git a/public/index.php b/public/index.php
+index 6ae3207..79aedb0 100644
+--- a/public/index.php
++++ b/public/index.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -27,7 +27,12 @@ require_once dirname(__DIR__) . '/bootstrap/autoload.php';
+ use Cig\Core\Config;
+ use Cig\Core\Container;
+ use Cig\Core\Env;
+-use Cig\Core\Exceptions\HttpException;
++// Correccion TASK-PENTEST-001 (H-11): la excepcion vive en Cig\Core (el
++// archivo app/Core/Exceptions.php declara namespace Cig\Core), NO en
++// Cig\Core\Exceptions. Con el import anterior el catch (HttpException) nunca
++// coincidia y toda excepcion manejable (401/403/404/409/422/429) terminaba
++// en el catch (Throwable) como error 500 generico.
++use Cig\Core\HttpException;
+ use Cig\Core\Request;
+ use Cig\Core\Response;
+ use Cig\Core\Router;
+diff --git a/public/install/index.php b/public/install/index.php
+index 4274fcc..d79c624 100644
+--- a/public/install/index.php
++++ b/public/install/index.php
+@@ -12,7 +12,7 @@
+  * autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -57,6 +57,36 @@ session_set_cookie_params([
+ ]);
+ session_start();
+ 
++/*
++ * CSRF del instalador (correccion TASK-PENTEST-001-30-12-2026): toda accion
++ * POST exige el token de sesion en el campo _token, verificado con
++ * hash_equals. Evita que un tercero complete la instalacion (crear el
++ * usuario ADMIN, guardar configuracion) montando una peticion cruzada contra
++ * la sesion de quien instala.
++ */
++if (!is_string($_SESSION['instalador_csrf'] ?? null) || $_SESSION['instalador_csrf'] === '') {
++    $_SESSION['instalador_csrf'] = bin2hex(random_bytes(32));
++}
++
++/** Token CSRF de la sesion del instalador. */
++function instalador_token(): string
++{
++    return (string) ($_SESSION['instalador_csrf'] ?? '');
++}
++
++/** Campo oculto con el token CSRF para los formularios del asistente. */
++function instalador_campo_csrf(): string
++{
++    return '<input type="hidden" name="_token" value="' . h(instalador_token()) . '">';
++}
++
++/** true si la peticion POST trae el token CSRF valido de la sesion. */
++function instalador_csrf_valido(): bool
++{
++    $presentado = (string) ($_POST['_token'] ?? '');
++    return $presentado !== '' && hash_equals(instalador_token(), $presentado);
++}
++
+ /**
+  * Registro del instalador en la raíz del proyecto con marca de tiempo.
+  * NUNCA se registran credenciales (contraseñas, APP_KEY) en este archivo.
+@@ -539,7 +569,7 @@ function render_paso_1(array $errores = [], ?array $mensaje = null, ?array $dato
+     if (!empty($_SESSION['db_ok'])) {
+         $contenido .= bloque_exito('La conexión quedó guardada. Puede reenviar el formulario para cambiarla.');
+     }
+-    $contenido .= '<form method="post" action="index.php">';
++    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
+     $contenido .= '<div class="fila">'
+         . campo_select('driver', 'Motor de base de datos', ['mysql' => 'MySQL 8.0 o superior', 'pgsql' => 'PostgreSQL 14 o superior'], $valores['driver'])
+         . campo_texto('puerto', 'Puerto', $valores['puerto'], 'text', 'MySQL suele usar 3306 y PostgreSQL 5432.')
+@@ -600,7 +630,7 @@ function render_paso_2(array $errores = [], ?array $resultados = null): string
+             $contenido .= bloque_error('No se pudo consultar el estado actual de las migraciones. Verifique que la base de datos siga disponible.');
+         }
+     }
+-    $contenido .= '<form method="post" action="index.php"><div class="acciones">'
++    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf() . '<div class="acciones">'
+         . '<button type="submit" name="accion" value="run_migrations" class="btn-primario">Ejecutar migraciones y datos iniciales</button>'
+         . '</div></form>';
+     return $contenido . navegacion_paso(2);
+@@ -618,13 +648,13 @@ function render_paso_3(array $errores = [], ?array $datos = null): string
+     if (!empty($_SESSION['app_ok'])) {
+         $contenido .= bloque_exito('La configuración del sistema quedó guardada.');
+     }
+-    $contenido .= '<form method="post" action="index.php">';
++    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
+     $contenido .= campo_texto(
+         'url_sistema',
+         'URL del sistema',
+         $url,
+         'text',
+-        'Dominio, IP o localhost, con puerto opcional. Ejemplos: cig.ejemplo.com, 192.168.1.10, localhost, cig.ejemplo.com:8443. No incluya http:// ni rutas.',
++        'URL completa con esquema http o https y puerto opcional. Ejemplos: http://localhost, http://192.168.1.10:8080, https://cig.ejemplo.com. No incluya rutas.',
+         'url'
+     );
+     $opcionesTz = [];
+@@ -649,7 +679,7 @@ function render_paso_4(array $errores = [], ?array $datos = null, bool $completa
+         $contenido .= bloque_exito('El usuario administrador quedó creado: ' . (string) ($_SESSION['admin_email'] ?? ''));
+     }
+     $contenido .= '<p>Se creará el empleado administrador (código EMP-0001) y su cuenta de usuario con rol ADMIN. La cuenta queda activa y vinculada al puesto y departamento sembrados.</p>';
+-    $contenido .= '<form method="post" action="index.php">';
++    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
+     $contenido .= '<div class="fila">'
+         . campo_texto('nombre', 'Nombre (nombres)', (string) ($datos['nombre'] ?? ''), 'text', '', 'given-name')
+         . campo_texto('apellido_paterno', 'Apellido paterno', (string) ($datos['apellido_paterno'] ?? ''), 'text', '', 'family-name')
+@@ -678,7 +708,7 @@ function render_paso_5(): string
+         . '<dt>Administrador</dt><dd>' . h((string) ($_SESSION['admin_email'] ?? '')) . '</dd>'
+         . '</dl>';
+     $contenido .= '<p>Al finalizar se marca el sistema como instalado, se crea el archivo <code>install.lock</code> y la carpeta del instalador se renombra a <code>install_disabled</code> para deshabilitarla.</p>';
+-    $contenido .= '<form method="post" action="index.php"><div class="acciones">'
++    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf() . '<div class="acciones">'
+         . '<button type="submit" name="accion" value="finish" class="btn-primario">Finalizar instalación</button>'
+         . '</div></form>';
+     return $contenido . navegacion_paso(5);
+@@ -852,35 +882,46 @@ function accion_run_migrations(): string
+     return render_paso_2([], $resultados);
+ }
+ 
+-/** Normaliza la URL escrita por el usuario: sin esquema, sin ruta y sin barra final. */
++/**
++ * Normaliza la URL escrita por el usuario: recorta espacios y la barra final.
++ * CONSERVA el esquema (http:// o https://): desde la correccion
++ * TASK-PENTEST-001 la URL del sistema se guarda COMPLETA (o vacia), nunca
++ * como hostname suelto.
++ */
+ function normalizar_url(string $url): string
+ {
+     $url = trim($url);
+-    $url = (string) preg_replace('~^[a-z][a-z0-9+.-]*://~i', '', $url);
+-    $barra = strpos($url, '/');
+-    if ($barra !== false) {
+-        $url = substr($url, 0, $barra);
++    if ($url === '') {
++        return '';
+     }
+     return rtrim($url, '/');
+ }
+ 
+ /**
+- * Valida la URL del sistema.
+- * Patrón documentado: localhost | dominio de una o más etiquetas separadas por
+- * punto | IPv4 | etiqueta simple de intranet, con puerto opcional (:1-65535).
++ * Valida la URL del sistema (correccion TASK-PENTEST-001-30-12-2026):
++ * DEBE ser una URL completa con esquema http o https, host valido y puerto
++ * opcional, SIN ruta, consulta ni credenciales. Un hostname suelto
++ * ('localhost', 'cig.midominio.com') se RECHAZA: era el valor que producia
++ * rutas internas rotas ('/localhost/...') al concatenarse con las rutas del
++ * sistema.
+  */
+ function url_valida(string $url): bool
+ {
+-    if (preg_match('~^(localhost|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3})(:\d{1,5})?$~i', $url) !== 1
+-        && preg_match('~^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(:\d{1,5})?$~i', $url) !== 1
+-    ) {
++    if ($url === '') {
+         return false;
+     }
+-    $host = (string) preg_replace('~:\d{1,5}$~', '', $url);
++    if (preg_match('~^https?://[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*(?::\d{1,5})?$~i', $url) !== 1) {
++        return false;
++    }
++    $partes = parse_url($url);
++    $host = (string) ($partes['host'] ?? '');
+     if (preg_match('~^\d{1,3}(\.\d{1,3}){3}$~', $host) === 1 && filter_var($host, FILTER_VALIDATE_IP) === false) {
+         return false;
+     }
+-    if (preg_match('~:(\d{1,5})$~', $url, $puerto) === 1 && (int) $puerto[1] > 65535) {
++    if (isset($partes['port']) && ((int) $partes['port'] < 1 || (int) $partes['port'] > 65535)) {
++        return false;
++    }
++    if (isset($partes['user']) || isset($partes['query']) || isset($partes['fragment'])) {
+         return false;
+     }
+     return true;
+@@ -939,7 +980,7 @@ function accion_save_app(): string
+     $moneda = strtoupper(trim((string) ($_POST['moneda'] ?? 'MXN')));
+     $errores = [];
+     if ($url === '' || !url_valida($url)) {
+-        $errores[] = 'La URL del sistema no es válida. Ejemplos válidos: cig.ejemplo.com, 192.168.1.10, localhost, cig.ejemplo.com:8443.';
++        $errores[] = 'La URL del sistema no es válida. Debe ser una URL completa con http:// o https://, por ejemplo http://localhost o https://cig.ejemplo.com.';
+     }
+     if (!in_array($zona, timezone_identifiers_list(), true)) {
+         $errores[] = 'Seleccione una zona horaria válida.';
+@@ -1148,8 +1189,10 @@ function accion_create_admin(): string
+             throw $e;
+         }
+     } catch (PDOException $e) {
++        // Correccion TASK-PENTEST-001: el detalle del PDOException (esquema,
++        // SQL, nombre del host) nunca se muestra en pantalla; queda en install.log.
+         instalar_log('Error al crear el administrador: ' . $e->getMessage());
+-        return render_paso_4(['No se pudo crear el usuario administrador: ' . $e->getMessage()], $_POST);
++        return render_paso_4(['No se pudo crear el usuario administrador. Consulte el registro install.log en la raíz del proyecto.'], $_POST);
+     } catch (Throwable $e) {
+         instalar_log('Error al crear el administrador: ' . $e->getMessage());
+         return render_paso_4(['No se pudo crear el usuario administrador. Consulte el registro install.log.'], $_POST);
+@@ -1237,6 +1280,17 @@ $accion = (string) ($_POST['accion'] ?? '');
+ $paso = paso_solicitado();
+ $pasoRender = $paso;
+ 
++// Toda accion POST del asistente exige el token CSRF de la sesion.
++if ($accion !== '' && !instalador_csrf_valido()) {
++    instalar_log('Acción POST rechazada por token CSRF inválido.');
++    render_documento(
++        titulo_paso($pasoRender),
++        $pasoRender,
++        bloque_error('Token CSRF inválido. Vuelva a cargar la página e inténtelo de nuevo.') . render_paso($paso)
++    );
++    exit;
++}
++
+ try {
+     switch ($accion) {
+         case 'test_db':
+@@ -1288,11 +1342,13 @@ render_documento(titulo_paso($pasoRender), $pasoRender, $contenido);
+  *     comentarios, con UNA transacción por archivo y rollback con archivo,
+  *     sentencia y línea del fallo. Después aplica database/seeds/*.sql de
+  *     forma idempotente (si algún id fijo ya existe, se omite el archivo).
+- *  3. Configuración del sistema: URL (sin esquema, con puerto opcional, patrón
+- *     validado), zona horaria (preseleccionada America/Tijuana) y moneda
++ *  3. Configuración del sistema: URL completa con esquema http/https (patrón
++ *     validado; desde TASK-PENTEST-001 se rechaza el hostname suelto), zona
++ *     horaria (preseleccionada America/Tijuana) y moneda
+  *     (MXN/USD). Escribe config/app.php con merge (installed sigue false) y
+  *     genera la APP_KEY (Cipher::generateKey o bin2hex(random_bytes(32))),
+  *     guardándola en el .env de la raíz con permisos 0600.
++ *     Toda accion POST exige el token CSRF de la sesion del instalador.
+  *  4. Usuario administrador: valida nombre (min 3), apellido, correo, y
+  *     contraseña (min 8, max 72 bytes, letra y número). En una transacción
+  *     asegura puesto 'Administrador' y departamento 'Administración' (del
+diff --git a/public/router.php b/public/router.php
+index 11eaaf0..481eddb 100644
+--- a/public/router.php
++++ b/public/router.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -21,10 +21,28 @@ declare(strict_types=1);
+  * Router para el servidor embebido de PHP (desarrollo y pruebas E2E):
+  *   php -S 127.0.0.1:8080 -t public public/router.php
+  * Sirve archivos estáticos directamente y envía el resto a index.php.
++ *
++ * Correccion TASK-PENTEST-001-30-12-2026: contencion realpath obligatoria.
++ * Antes se concatenaba __DIR__ . $path sin verificar que el resultado siguiera
++ * dentro de public/, lo que permitia lecturas tipo /../.env o /../composer.json
++ * en el servidor embebido.
+  */
+ $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
+ $file = __DIR__ . ($path === '/' ? '/index.php' : $path);
+-if ($path !== null && is_file($file) && pathinfo($file, PATHINFO_EXTENSION) !== 'php') {
+-    return false; // archivo estático
++$real = realpath($file);
++$dentroDePublic = $real !== false
++    && str_starts_with($real, __DIR__ . DIRECTORY_SEPARATOR);
++if ($path !== null && $dentroDePublic && is_file($real) && pathinfo($real, PATHINFO_EXTENSION) !== 'php') {
++    return false; // archivo estático dentro de public/
+ }
++
++// Paridad de desarrollo con Apache (TASK-PENTEST-001): el instalador tiene su
++// propio front controller; .htaccess se lo sirve directamente, pero el router
++// anterior lo redirigia SIEMPRE al index.php principal y quedaba inalcanzable
++// bajo php -S. Se despacha aqui igual que en produccion.
++if ($path !== null && ($path === '/install' || str_starts_with($path, '/install/'))) {
++    require __DIR__ . '/install/index.php';
++    return true;
++}
++
+ require __DIR__ . '/index.php';
+diff --git a/tests/Integration/Http/CoberturaHttpTest.php b/tests/Integration/Http/CoberturaHttpTest.php
+new file mode 100644
+index 0000000..36dbff3
+--- /dev/null
++++ b/tests/Integration/Http/CoberturaHttpTest.php
+@@ -0,0 +1,2174 @@
++<?php
++/**
++ * CIG RESTAURANT - Sistema de Gestión Integral
++ * Copyright (c) 2026-Emmanuel Caballero De La Rosa. Todos los derechos reservados.
++ * Ubicación: Tijuana, Baja California, México.
++ * Contacto: caballeroemanuel966@gmail.com | emmanuel@emmanuel-mx.com
++ * ADVERTENCIA LEGAL DE PROPIEDAD EXCLUSIVA: El uso de la denominación "CIG" o cualquier
++ * mención a esta organización no figura en una cesión directa de derechos. Emmanuel
++ * Caballero De La Rosa es el único y absoluto propietario de todos los derechos de autor,
++ * propiedad intelectual y activos derivados de este sistema. Cualquier transferencia solo
++ * es posible mediante procesos legales aplicables. El uso, copia, modificación o
++ * distribución no autorizada está estrictamente prohibida.
++ * @version 0.1.0
++ * @creation date 2026-12-31
++ * @latest edition 2026-12-31
++ */
++
++declare(strict_types=1);
++
++namespace Cig\Tests\Integration\Http;
++
++use Cig\Core\Config;
++use Cig\Core\ConfigWriter;
++use Cig\Core\Container;
++use Cig\Core\Database\DatabaseInterface;
++use Cig\Core\Database\DatabaseSQLite;
++use Cig\Core\HttpException;
++use Cig\Core\Request;
++use Cig\Core\Response;
++use Cig\Core\Router;
++use Cig\Modules\Instalador\SqlRunner;
++use Cig\Security\PasswordHasher;
++use Cig\Security\Totp;
++use PDO;
++use PHPUnit\Framework\Attributes\PreserveGlobalState;
++use PHPUnit\Framework\Attributes\RunInSeparateProcess;
++use PHPUnit\Framework\TestCase;
++
++use function Cig\Core\new_id;
++
++// La sesión se inicia al CARGAR este archivo (antes del banner de PHPUnit): una
++// vez enviada la salida, PHP ya no puede fijar la cookie de sesión.
++if (session_status() !== PHP_SESSION_ACTIVE) {
++    @session_start();
++}
++
++/**
++ * Pruebas de integración HTTP para ELEVAR la cobertura de líneas de los
++ * controladores: despacha peticiones reales por el Router con TODOS los
++ * bindings y rutas de los módulos sobre SQLite en memoria (mismo harness
++ * de RetestPentestTest/SmokeTest).
++ *
++ * Cobertura perseguida por RAMAS, no solo happy paths: cada módulo se
++ * ejercita con éxito (200/201), validación (422) y no encontrado (409/404),
++ * porque las ramas de error valen exactamente lo mismo para pcov.
++ *
++ * Autenticación: usuario ADMIN sembrado por PDO (SmokeTest::testFlujoCritico)
++ * y sesión $_SESSION directa (el rate limiter y la auditoría del login real
++ * no ensucian la siembra). CSRF: token fijo de sesión + cabecera
++ * x-csrf-token (el fallback del CsrfMiddleware), para no contaminar cuerpos
++ * como el de PUT /api/configuracion que valida cada clave recibida.
++ */
++final class CoberturaHttpTest extends TestCase
++{
++    private const EMAIL_ADMIN = 'cobertura@cig.test';
++    private const CLAVE_ADMIN = 'SmokePass1';
++    private const TOKEN_CSRF = 'testtoken';
++
++    private static ?PDO $pdo = null;
++    private static ?DatabaseSQLite $db = null;
++    private static ?string $dirConfigTemp = null;
++
++    /** @var array{id: string, empleado_id: string, email: string}|null */
++    private static ?array $admin = null;
++
++    /** @var array{categoria_id: string, producto_id: string, ingrediente_id: string}|null */
++    private static ?array $catalogo = null;
++
++    private static ?string $proveedorId = null;
++
++    /** @var mixed Copia de $GLOBALS['__cig_config'] para restaurar en tearDown. */
++    private mixed $configGlobalPrevia = null;
++
++    protected function setUp(): void
++    {
++        $this->configGlobalPrevia = $GLOBALS['__cig_config'] ?? null;
++        if (session_status() !== PHP_SESSION_ACTIVE) {
++            @session_start();
++        }
++    }
++
++    protected function tearDown(): void
++    {
++        if ($this->configGlobalPrevia === null) {
++            unset($GLOBALS['__cig_config']);
++        } else {
++            $GLOBALS['__cig_config'] = $this->configGlobalPrevia;
++        }
++        $_SESSION = [];
++    }
++
++    public static function tearDownAfterClass(): void
++    {
++        if (self::$dirConfigTemp !== null) {
++            @unlink(self::$dirConfigTemp . '/app.php');
++            @rmdir(self::$dirConfigTemp);
++            self::$dirConfigTemp = null;
++        }
++    }
++
++    // ==========================================================================
++    // HARNESS (patrón de RetestPentestTest/SmokeTest)
++    // ==========================================================================
++
++    /**
++     * Aplicación completa real (14 migraciones + semilla) con contenedor y
++     * rutas de todos los módulos, sobre SQLite en memoria compartida por
++     * toda la clase. El contenedor se reconstruye por prueba.
++     *
++     * @return array{0: Router, 1: Container}
++     */
++    private function construirApp(): array
++    {
++        $baseDir = dirname(__DIR__, 3);
++
++        if (self::$pdo === null) {
++            self::$pdo = new PDO('sqlite::memory:');
++            self::$pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
++            self::$pdo->exec('PRAGMA foreign_keys = ON');
++            $runner = new SqlRunner();
++            foreach (glob($baseDir . '/database/migrations/*.sql') ?: [] as $sql) {
++                $runner->ejecutarArchivo(self::$pdo, $sql);
++            }
++            foreach (glob($baseDir . '/database/seeds/*.sql') ?: [] as $sql) {
++                $runner->ejecutarArchivo(self::$pdo, $sql);
++            }
++            self::$db = new DatabaseSQLite(['database' => ':memory:']);
++            $reflexion = new \ReflectionClass(DatabaseSQLite::class);
++            $prop = $reflexion->getProperty('pdo');
++            $prop->setAccessible(true);
++            $prop->setValue(self::$db, self::$pdo);
++        }
++
++        if (self::$dirConfigTemp === null) {
++            self::$dirConfigTemp = sys_get_temp_dir() . '/cig-cobertura-cfg-' . bin2hex(random_bytes(4));
++            mkdir(self::$dirConfigTemp, 0777, true);
++        }
++
++        // app_key de prueba (64 hex) inyectada como en DbHelper::config():
++        // config/security.php la lee del entorno y en pruebas está vacía,
++        // con lo que el cifrado del MFA (Cipher) no podría operar.
++        $config = Config::fromArray([
++            'app' => (array) require $baseDir . '/config/app.php',
++            'database' => ['driver' => 'sqlite', 'database' => ':memory:'],
++            'security' => array_merge(
++                (array) require $baseDir . '/config/security.php',
++                ['app_key' => '0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef']
++            ),
++            'themes' => (array) require $baseDir . '/config/themes.php',
++        ]);
++        $GLOBALS['__cig_config'] = $config;
++
++        $container = new Container();
++        $container->instance(Config::class, $config);
++        $container->register(require $baseDir . '/app/bindings.php');
++        foreach (glob($baseDir . '/app/Modules/*/bindings.php') ?: [] as $bindingsFile) {
++            $container->register(require $bindingsFile);
++        }
++        // La instancia compartida de BD se fija DESPUÉS de registrar bindings:
++        // Container::bind() limpia instancias previas ( SmokeTest).
++        $container->instance(DatabaseInterface::class, self::$db);
++        // El ConfigWriter real escribe config/ del proyecto: en pruebas se
++        // redirige a un directorio temporal para que PUT /api/configuracion
++        // persista sin tocar los archivos reales.
++        $container->instance(ConfigWriter::class, new ConfigWriter(self::$dirConfigTemp));
++
++        $router = new Router();
++        $router->use(\Cig\Middleware\ReadOnlyMiddleware::class);
++        foreach (glob($baseDir . '/app/Modules/*/routes.php') ?: [] as $routesFile) {
++            (require $routesFile)($router);
++        }
++        return [$router, $container];
++    }
++
++    /**
++     * Despacha por el Router real. Las HttpException de los controladores se
++     * convierten en la respuesta JSON uniforme del front controller
++     * (public/index.php): {"error", "status", "detalles?"}.
++     *
++     * @param array<string, mixed> $query
++     * @param array<string, mixed> $cuerpo
++     * @param array<string, string> $headers
++     */
++    private function despachar(string $metodo, string $ruta, array $query = [], array $cuerpo = [], array $headers = []): Response
++    {
++        [$router, $container] = $this->construirApp();
++        $_SESSION['_csrf_token'] = self::TOKEN_CSRF;
++        $_SESSION['_last_activity'] = $_SESSION['_last_activity'] ?? time();
++        try {
++            return $router->dispatch(
++                Request::make($metodo, $ruta, $query, $cuerpo, $headers + ['x-csrf-token' => self::TOKEN_CSRF]),
++                $container
++            );
++        } catch (HttpException $e) {
++            $payload = ['error' => $e->getMessage(), 'status' => $e->status()];
++            if ($e->details() !== []) {
++                $payload['detalles'] = $e->details();
++            }
++            return Response::json($payload, $e->status());
++        }
++    }
++
++    /** @return array<string, mixed> cuerpo JSON decodificado */
++    private function json(Response $respuesta): array
++    {
++        $cuerpo = json_decode($respuesta->body(), true);
++        self::assertIsArray($cuerpo, 'La respuesta debe ser JSON con objeto raíz.');
++        return $cuerpo;
++    }
++
++    /** @return array<string, mixed> data del cuerpo JSON */
++    private function data(Response $respuesta): array
++    {
++        $cuerpo = $this->json($respuesta);
++        self::assertArrayHasKey('data', $cuerpo);
++        self::assertIsArray($cuerpo['data']);
++        return $cuerpo['data'];
++    }
++
++    /** Marca de tiempo UTC en el futuro lejano (formato TIMESTAMP de BD). */
++    private function futuro(int $segundos): string
++    {
++        return gmdate('Y-m-d H:i:s', time() + $segundos);
++    }
++
++    /**
++     * Borra el estado de caja/ventas por PDO (orden seguro con las FK) para
++     * que cada test de caja/reportes/ventas/POS sea independiente del orden
++     * de ejecución (phpunit.xml reordena los defectos de la corrida previa).
++     */
++    private function reiniciarCaja(): void
++    {
++        $this->construirApp();
++        $tablas = [
++            'modificadores_aplicados_venta',
++            'items_venta',
++            'pagos_venta',
++            'descuentos_aplicados',
++            'ventas',
++            'gastos_operativos',
++            'cierres_caja',
++        ];
++        foreach ($tablas as $tabla) {
++            self::$pdo->exec('DELETE FROM ' . $tabla);
++        }
++    }
++
++    /**
++     * Limpia rastros del ADMIN que otros tests podrían dejar (MFA activado a
++     * mitad de una corrida previa, intentos fallidos de login) para que el
++     * flujo de autenticación sea reproducible sin importar el orden.
++     */
++    private function limpiarLoginAdmin(): void
++    {
++        $admin = $this->admin();
++        $this->construirApp();
++        $borrar = self::$pdo->prepare('DELETE FROM intentos_login WHERE email = :email');
++        $borrar->execute(['email' => self::EMAIL_ADMIN]);
++        $borrar = self::$pdo->prepare('DELETE FROM user_mfa WHERE usuario_id = :id');
++        $borrar->execute(['id' => $admin['id']]);
++    }
++
++    // ==========================================================================
++    // SEMILLAS
++    // ==========================================================================
++
++    /**
++     * Usuario ADMIN sembrado por PDO (patrón de SmokeTest) una sola vez por
++     * proceso; idempotente por email para sobrevivir a procesos aislados.
++     *
++     * @return array{id: string, empleado_id: string, email: string}
++     */
++    private function admin(): array
++    {
++        if (self::$admin !== null) {
++            return self::$admin;
++        }
++        [, $container] = $this->construirApp();
++        $consulta = self::$pdo->prepare('SELECT id, empleado_id FROM usuarios WHERE email = :email');
++        $consulta->execute(['email' => self::EMAIL_ADMIN]);
++        $fila = $consulta->fetch(PDO::FETCH_ASSOC);
++        if (is_array($fila) && isset($fila['id'], $fila['empleado_id']) && $fila['empleado_id'] !== null) {
++            self::$admin = [
++                'id' => (string) $fila['id'],
++                'empleado_id' => (string) $fila['empleado_id'],
++                'email' => self::EMAIL_ADMIN,
++            ];
++            return self::$admin;
++        }
++        $hash = $container->make(PasswordHasher::class)->hash(self::CLAVE_ADMIN);
++        $empleadoId = new_id();
++        $id = new_id();
++        $siembra = self::$pdo->prepare(
++            'INSERT INTO empleados (id, codigo_empleado, nombre, apellido_paterno, estado, fecha_ingreso)'
++            . ' VALUES (?, ?, ?, ?, ?, CURRENT_TIMESTAMP)'
++        );
++        $siembra->execute([$empleadoId, 'EMP-COB1', 'Admin', 'Cobertura', 'ACTIVO']);
++        $siembra = self::$pdo->prepare(
++            'INSERT INTO usuarios (id, email, password_hash, nombre_completo, rol, activo, empleado_id, tema)'
++            . ' VALUES (?, ?, ?, ?, ?, 1, ?, ?)'
++        );
++        $siembra->execute([$id, self::EMAIL_ADMIN, $hash, 'Admin Cobertura', 'ADMIN', $empleadoId, 'theme-light']);
++        self::$admin = ['id' => $id, 'empleado_id' => $empleadoId, 'email' => self::EMAIL_ADMIN];
++        return self::$admin;
++    }
++
++    /** Abre la sesión del ADMIN sembrado (regla 9: ADMIN pasa todos los roles:). */
++    private function sesionAdmin(): array
++    {
++        $admin = $this->admin();
++        $_SESSION['usuario'] = [
++            'id' => $admin['id'],
++            'email' => $admin['email'],
++            'nombre_completo' => 'Admin Cobertura',
++            'rol' => 'ADMIN',
++            'empleado_id' => $admin['empleado_id'],
++            'tema' => 'theme-light',
++        ];
++        $_SESSION['_last_activity'] = time();
++        $_SESSION['_csrf_token'] = self::TOKEN_CSRF;
++        return $admin;
++    }
++
++    /**
++     * Categoría + producto + ingrediente de catálogo creados por API (una
++     * sola vez por proceso); los tests posteriores reutilizan los ids.
++     *
++     * @return array{categoria_id: string, producto_id: string, ingrediente_id: string}
++     */
++    private function catalogoBasico(): array
++    {
++        if (self::$catalogo !== null) {
++            return self::$catalogo;
++        }
++        $this->sesionAdmin();
++
++        $categoria = $this->despachar('POST', '/api/catalogo/categorias', [], ['nombre' => 'Bebidas Cobertura']);
++        self::assertSame(201, $categoria->status(), 'La categoría base debe crearse.');
++        $categoriaId = (string) $this->data($categoria)['id'];
++
++        $producto = $this->despachar('POST', '/api/catalogo/productos', [], [
++            'nombre' => 'Refresco Cobertura',
++            'categoria_id' => $categoriaId,
++            'precio_base' => '50.00',
++            'costo' => '20.00',
++            'stock_general' => 1000,
++            'stock_minimo' => 5,
++        ]);
++        self::assertSame(201, $producto->status(), 'El producto base debe crearse.');
++        $productoId = (string) $this->data($producto)['id'];
++
++        $ingrediente = $this->despachar('POST', '/api/catalogo/productos', [], [
++            'nombre' => 'Jarabe Cobertura',
++            'categoria_id' => $categoriaId,
++            'precio_base' => '5.00',
++            'costo' => '2.00',
++            'stock_general' => 500,
++        ]);
++        self::assertSame(201, $ingrediente->status(), 'El ingrediente base debe crearse.');
++        $ingredienteId = (string) $this->data($ingrediente)['id'];
++
++        self::$catalogo = [
++            'categoria_id' => $categoriaId,
++            'producto_id' => $productoId,
++            'ingrediente_id' => $ingredienteId,
++        ];
++        return self::$catalogo;
++    }
++
++    /** Proveedor creado por API una sola vez (consumido por Compras). */
++    private function proveedor(): string
++    {
++        if (self::$proveedorId !== null) {
++            return self::$proveedorId;
++        }
++        $this->sesionAdmin();
++        $respuesta = $this->despachar('POST', '/api/proveedores', [], ['razon_social' => 'Insumos Cobertura SA de CV']);
++        self::assertSame(201, $respuesta->status(), 'El proveedor base debe crearse.');
++        self::$proveedorId = (string) $this->data($respuesta)['id'];
++        return self::$proveedorId;
++    }
++
++    // ==========================================================================
++    // CATÁLOGO
++    // ==========================================================================
++
++    public function testCatalogoCrud(): void
++    {
++        $this->sesionAdmin();
++        $catalogo = $this->catalogoBasico();
++        $categoriaId = $catalogo['categoria_id'];
++        $productoId = $catalogo['producto_id'];
++        $ingredienteId = $catalogo['ingrediente_id'];
++
++        // Categorías: listado, detalle, actualización y sus errores 422/404.
++        $res = $this->despachar('GET', '/api/catalogo/categorias');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/catalogo/categorias', ['incluir_inactivas' => '1']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/catalogo/categorias/' . $categoriaId);
++        self::assertSame(200, $res->status());
++        self::assertSame($categoriaId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/catalogo/categorias/zzzz0000000000000000cat');
++        self::assertSame(404, $res->status());
++        self::assertArrayHasKey('error', $this->json($res));
++        $res = $this->despachar('PUT', '/api/catalogo/categorias/' . $categoriaId, [], ['nombre' => 'Bebidas Cobertura XL']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/categorias/' . $categoriaId, [], ['nombre' => '']);
++        self::assertSame(422, $res->status());
++        self::assertArrayHasKey('detalles', $this->json($res));
++        $res = $this->despachar('POST', '/api/catalogo/categorias', [], ['nombre' => '']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/categorias/zzzz0000000000000000cat');
++        self::assertSame(404, $res->status());
++
++        // Productos: listado paginado con filtros, detalle y errores.
++        $res = $this->despachar('GET', '/api/catalogo/productos', ['pagina' => '1', 'buscar' => 'Refresco']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        foreach (['data', 'total', 'pagina', 'por_pagina'] as $clave) {
++            self::assertArrayHasKey($clave, $cuerpo, "El listado de productos debe traer '$clave'.");
++        }
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/catalogo/productos/' . $productoId);
++        self::assertSame(200, $res->status());
++        $detalle = $this->data($res);
++        self::assertSame($productoId, (string) $detalle['producto']['id']);
++        foreach (['producto', 'variantes', 'grupos', 'receta'] as $clave) {
++            self::assertArrayHasKey($clave, $detalle, "El detalle de producto debe traer '$clave'.");
++        }
++        $res = $this->despachar('GET', '/api/catalogo/productos/zzzz0000000000000000prd');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/productos/' . $productoId, [], ['descripcion' => 'Refresco de cola']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/catalogo/productos', [], [
++            'nombre' => 'Producto Sin Categoria',
++            'categoria_id' => 'zzzz0000000000000000cat',
++            'precio_base' => '1.00',
++            'costo' => '0.50',
++        ]);
++        self::assertSame(404, $res->status(), 'Producto con categoría inexistente debe dar 404.');
++        $res = $this->despachar('POST', '/api/catalogo/productos', [], ['categoria_id' => $categoriaId]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/productos/zzzz0000000000000000prd');
++        self::assertSame(404, $res->status());
++
++        // Producto desechable para cubrir el borrado con 200.
++        $res = $this->despachar('POST', '/api/catalogo/productos', [], [
++            'nombre' => 'Producto Desechable Cob',
++            'categoria_id' => $categoriaId,
++            'precio_base' => '1.00',
++            'costo' => '0.10',
++        ]);
++        self::assertSame(201, $res->status());
++        $desechable = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/catalogo/productos/' . $desechable);
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['eliminado']);
++
++        // Variantes.
++        $res = $this->despachar('POST', '/api/catalogo/productos/' . $productoId . '/variantes', [], [
++            'nombre' => 'Tamaño Grande', 'ajuste_precio' => '5.00', 'stock_especifico' => 10,
++        ]);
++        self::assertSame(201, $res->status());
++        $varianteId = (string) $this->data($varianteRes = $res)['id'];
++        $res = $this->despachar('GET', '/api/catalogo/productos/' . $productoId . '/variantes');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('POST', '/api/catalogo/productos/' . $productoId . '/variantes', [], ['nombre' => 'X']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/variantes/' . $varianteId, [], ['nombre' => 'Grande XL']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/variantes/' . $varianteId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/variantes/zzzz0000000000000000var');
++        self::assertSame(404, $res->status());
++
++        // Grupos de modificadores.
++        $res = $this->despachar('POST', '/api/catalogo/grupos', [], [
++            'producto_id' => $productoId, 'nombre' => 'Extras', 'es_obligatorio' => false, 'max_seleccion' => 2,
++        ]);
++        self::assertSame(201, $res->status());
++        $grupoId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/catalogo/grupos', ['producto_id' => $productoId]);
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/catalogo/grupos');
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/grupos/' . $grupoId, [], ['max_seleccion' => 3]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/catalogo/grupos', [], ['producto_id' => $productoId, 'nombre' => '']);
++        self::assertSame(422, $res->status());
++
++        // Modificadores del grupo.
++        $res = $this->despachar('POST', '/api/catalogo/grupos/' . $grupoId . '/modificadores', [], [
++            'nombre' => 'Hielo extra', 'precio_adicional' => '3.00',
++        ]);
++        self::assertSame(201, $res->status());
++        $modificadorId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/catalogo/grupos/' . $grupoId . '/modificadores');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('POST', '/api/catalogo/grupos/' . $grupoId . '/modificadores', [], ['nombre' => 'X']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/modificadores/' . $modificadorId, [], ['precio_adicional' => '4.00']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/modificadores/' . $modificadorId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/modificadores/zzzz0000000000000000mod');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/grupos/' . $grupoId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/catalogo/grupos/zzzz0000000000000000grp');
++        self::assertSame(404, $res->status());
++
++        // Recetas: 404 sin receta, alta válida, 422 de validación y lectura.
++        $res = $this->despachar('GET', '/api/catalogo/productos/' . $ingredienteId . '/receta');
++        self::assertSame(404, $res->status(), 'Sin receta registrada debe dar 404.');
++        $res = $this->despachar('PUT', '/api/catalogo/productos/' . $productoId . '/receta', [], [
++            'nombre' => 'Receta Refresco Cob',
++            'rendimiento_porciones' => 10,
++            'ingredientes' => [['producto_id' => $ingredienteId, 'cantidad_porcion' => '0.5']],
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/catalogo/productos/' . $productoId . '/receta');
++        self::assertSame(200, $res->status());
++        self::assertSame($productoId, (string) $this->data($res)['producto_id']);
++        $res = $this->despachar('PUT', '/api/catalogo/productos/' . $productoId . '/receta', [], [
++            'nombre' => 'Receta Rota', 'rendimiento_porciones' => 1, 'ingredientes' => [],
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/productos/' . $productoId . '/receta', [], [
++            'nombre' => 'Receta Rota', 'rendimiento_porciones' => 1,
++            'ingredientes' => [['producto_id' => '', 'cantidad_porcion' => '1'], ['cantidad_porcion' => 'x']],
++        ]);
++        self::assertSame(422, $res->status());
++
++        // Ramas 404 de las actualizaciones: el catch HttpException -> error()
++        // de cada endpoint con un id inexistente.
++        $res = $this->despachar('PUT', '/api/catalogo/categorias/zzzz0000000000000000cat', [], ['nombre' => 'X']);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/productos/zzzz0000000000000000prd', [], ['descripcion' => 'X']);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('GET', '/api/catalogo/productos/zzzz0000000000000000prd/variantes');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('POST', '/api/catalogo/productos/zzzz0000000000000000prd/variantes', [], [
++            'nombre' => 'V', 'ajuste_precio' => '1.00',
++        ]);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/variantes/zzzz0000000000000000var', [], ['nombre' => 'V']);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('POST', '/api/catalogo/grupos', [], [
++            'producto_id' => 'zzzz0000000000000000prd', 'nombre' => 'G',
++            'es_obligatorio' => false, 'max_seleccion' => 1,
++        ]);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/grupos/zzzz0000000000000000grp', [], ['nombre' => 'G']);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('GET', '/api/catalogo/grupos/zzzz0000000000000000grp/modificadores');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/modificadores/zzzz0000000000000000mod', [], ['precio_adicional' => '1.00']);
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('GET', '/api/catalogo/productos/zzzz0000000000000000prd/receta');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/catalogo/productos/zzzz0000000000000000prd/receta', [], [
++            'nombre' => 'R', 'rendimiento_porciones' => 1,
++            'ingredientes' => [['producto_id' => $ingredienteId, 'cantidad_porcion' => '1']],
++        ]);
++        self::assertSame(404, $res->status());
++
++        // Rama de éxito de destroyCategoria (baja de una categoría vacía).
++        $res = $this->despachar('POST', '/api/catalogo/categorias', [], ['nombre' => 'Categoría Desechable']);
++        self::assertSame(201, $res->status());
++        $categoriaBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/catalogo/categorias/' . $categoriaBaja);
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['eliminado']);
++    }
++
++    // ==========================================================================
++    // EMPLEADOS
++    // ==========================================================================
++
++    public function testEmpleadosCrud(): void
++    {
++        $this->sesionAdmin();
++
++        // Puestos.
++        $res = $this->despachar('POST', '/api/empleados/puestos', [], ['nombre' => 'Puesto Cobertura']);
++        self::assertSame(201, $res->status());
++        $puestoId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/empleados/puestos');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('PUT', '/api/empleados/puestos/' . $puestoId, [], ['nombre' => 'Puesto Cobertura XL']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/empleados/puestos', [], ['nombre' => '']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('DELETE', '/api/empleados/puestos/' . $puestoId);
++        self::assertSame(200, $res->status());
++
++        // Departamentos.
++        $res = $this->despachar('POST', '/api/empleados/departamentos', [], ['nombre' => 'Dep Cobertura']);
++        self::assertSame(201, $res->status());
++        $departamentoId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/empleados/departamentos');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('PUT', '/api/empleados/departamentos/' . $departamentoId, [], ['nombre' => 'Dep Cobertura XL']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/empleados/departamentos', [], ['descripcion' => 'sin nombre']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('DELETE', '/api/empleados/departamentos/' . $departamentoId);
++        self::assertSame(200, $res->status());
++
++        // Empleados.
++        $res = $this->despachar('POST', '/api/empleados', [], [
++            'nombre' => 'Juan', 'apellido_paterno' => 'Cobertura', 'telefono' => '6641112223',
++        ]);
++        self::assertSame(201, $res->status());
++        $empleadoId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/empleados', ['pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/empleados/' . $empleadoId);
++        self::assertSame(200, $res->status());
++        self::assertSame($empleadoId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/empleados/zzzz0000000000000000emp');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/empleados/' . $empleadoId, [], ['telefono' => '6649998887']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/empleados', [], ['apellido_paterno' => 'Sin Nombre']);
++        self::assertSame(422, $res->status());
++
++        // Cambio de estado (y su 422): la BAJA es definitiva (no hay
++        // reactivación), rama 409 del servicio.
++        $res = $this->despachar('POST', '/api/empleados/' . $empleadoId . '/cambiar-estado', [], [
++            'estado' => 'BAJA', 'motivo_baja' => 'Renuncia voluntaria',
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/empleados/' . $empleadoId . '/cambiar-estado', [], ['estado' => 'VACACIONES']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/empleados/' . $empleadoId . '/cambiar-estado', [], ['estado' => 'ACTIVO']);
++        self::assertSame(409, $res->status(), 'Un empleado BAJA no se reactiva.');
++
++        $res = $this->despachar('POST', '/api/empleados', [], ['nombre' => 'Ana', 'apellido_paterno' => 'Desechable']);
++        self::assertSame(201, $res->status());
++        $empleadoBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/empleados/' . $empleadoBaja, [], ['motivo_baja' => 'Fin de contrato']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/empleados/' . $empleadoBaja, [], []);
++        self::assertSame(422, $res->status(), 'La baja exige motivo_baja.');
++    }
++
++    // ==========================================================================
++    // CLIENTES Y LEALTAD
++    // ==========================================================================
++
++    public function testClientes(): void
++    {
++        $this->sesionAdmin();
++
++        $res = $this->despachar('POST', '/api/clientes', [], [
++            'nombre' => 'Cliente Cobertura',
++            'telefono' => '6643219876',
++            'email' => 'cliente-cob@cig.test',
++            'consentimiento_datos' => 'ACEPTADO',
++            'consentimiento_canal' => 'VERBAL', // LFPDPPP: ACEPTADO exige canal.
++        ]);
++        self::assertSame(201, $res->status());
++        $clienteId = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/clientes', [], ['nombre' => 'X', 'email' => 'no-es-email']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/clientes', [], ['email' => 'cliente-cob@cig.test']);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/clientes', ['buscar' => 'Cobertura', 'pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/clientes', ['activo' => '1']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/clientes/' . $clienteId);
++        self::assertSame(200, $res->status());
++        self::assertSame($clienteId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/clientes/zzzz0000000000000000cli');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('GET', '/api/clientes/' . $clienteId . '/historial');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++        $res = $this->despachar('PUT', '/api/clientes/' . $clienteId, [], ['nombre' => 'Cliente Cobertura Dos']);
++        self::assertSame(200, $res->status());
++
++        // Redención de recompensa: con puntos (200), sin puntos (409) y
++        // recompensa inexistente (404).
++        $siembra = self::$pdo->prepare('UPDATE clientes SET puntos = 100 WHERE id = :id');
++        $siembra->execute(['id' => $clienteId]);
++        $res = $this->despachar('POST', '/api/clientes/' . $clienteId . '/recompensas', [], [
++            'recompensa_id' => '0a1b2c3d4e5f60718293a4b8', // 'Bebida gratis' (semilla, 100 puntos).
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/clientes/' . $clienteId . '/recompensas', [], [
++            'recompensa_id' => '0a1b2c3d4e5f60718293a4b9', // 150 puntos: ya no alcanzan.
++        ]);
++        self::assertSame(409, $res->status(), 'Puntos insuficientes debe dar 409.');
++        $res = $this->despachar('POST', '/api/clientes/' . $clienteId . '/recompensas', [], [
++            'recompensa_id' => 'zzzz0000000000000000rec',
++        ]);
++        self::assertSame(404, $res->status());
++
++        // Cliente desechable: historial vacío, redención 409 y borrado blando.
++        $res = $this->despachar('POST', '/api/clientes', [], ['nombre' => 'Cliente Sin Puntos']);
++        self::assertSame(201, $res->status());
++        $clienteBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('POST', '/api/clientes/' . $clienteBaja . '/recompensas', [], [
++            'recompensa_id' => '0a1b2c3d4e5f60718293a4b8',
++        ]);
++        self::assertSame(409, $res->status());
++        $res = $this->despachar('DELETE', '/api/clientes/' . $clienteBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/clientes/' . $clienteBaja . '/historial');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++    }
++
++    // ==========================================================================
++    // MESAS Y RESERVAS
++    // ==========================================================================
++
++    public function testMesas(): void
++    {
++        $this->sesionAdmin();
++        $zonaSemilla = '0a1b2c3d4e5f60718293a4bd'; // 'Salón Interior' (semilla).
++
++        // Zonas: listado sembrado, alta, edición y errores.
++        $res = $this->despachar('GET', '/api/mesas/zonas');
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(3, count($this->data($res)));
++        $res = $this->despachar('POST', '/api/mesas/zonas', [], ['nombre' => 'Zona Cobertura', 'orden' => 9]);
++        self::assertSame(201, $res->status());
++        $zonaId = (string) $this->data($res)['id'];
++        $res = $this->despachar('PUT', '/api/mesas/zonas/' . $zonaId, [], ['nombre' => 'Zona Cobertura XL']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/mesas/zonas', [], ['descripcion' => 'sin nombre']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('DELETE', '/api/mesas/zonas/' . $zonaId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/mesas/zonas/zzzz0000000000000000zon');
++        self::assertSame(404, $res->status());
++
++        // Mesas.
++        $res = $this->despachar('POST', '/api/mesas', [], [
++            'etiqueta' => 'M-COB1', 'zona_id' => $zonaSemilla, 'capacidad' => 4,
++        ]);
++        self::assertSame(201, $res->status());
++        $mesaId = (string) $this->data($res)['id'];
++        $res = $this->despachar('GET', '/api/mesas');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/mesas/' . $mesaId);
++        self::assertSame(200, $res->status());
++        self::assertSame($mesaId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/mesas/zzzz0000000000000000mes');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/mesas/' . $mesaId, [], ['capacidad' => 6]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/mesas', [], ['zona_id' => $zonaSemilla]);
++        self::assertSame(422, $res->status());
++
++        // Estado de mesa (200 + 422).
++        $res = $this->despachar('POST', '/api/mesas/' . $mesaId . '/estado', [], ['estado' => 'OCUPADA']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/mesas/' . $mesaId . '/estado', [], ['estado' => 'VOLANDO']);
++        self::assertSame(422, $res->status());
++
++        // Comensales (201 + 422 + lectura).
++        $res = $this->despachar('POST', '/api/mesas/' . $mesaId . '/comensales', [], ['cantidad' => 2]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('GET', '/api/mesas/' . $mesaId . '/comensales');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++        $res = $this->despachar('POST', '/api/mesas/' . $mesaId . '/comensales', [], ['cantidad' => 0]);
++        self::assertSame(422, $res->status());
++
++        // Mesa desechable: borrado 200 y 404.
++        $res = $this->despachar('POST', '/api/mesas', [], [
++            'etiqueta' => 'M-COB2', 'zona_id' => $zonaSemilla, 'capacidad' => 2,
++        ]);
++        self::assertSame(201, $res->status());
++        $mesaBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/mesas/' . $mesaBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/mesas/zzzz0000000000000000mes');
++        self::assertSame(404, $res->status());
++
++        // Reservas: alta válida, validaciones, lectura, edición y estados.
++        $res = $this->despachar('POST', '/api/reservas', [], [
++            'nombre_cliente' => 'Ana Reserva',
++            'comensales' => 2,
++            'fecha_hora' => $this->futuro(7200),
++            'mesa_id' => $mesaId,
++        ]);
++        self::assertSame(201, $res->status());
++        $reservaId = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/reservas', [], [
++            'nombre_cliente' => 'Ayer', 'comensales' => 2, 'fecha_hora' => '2020-01-01 12:00:00',
++        ]);
++        self::assertSame(422, $res->status(), 'Una fecha pasada debe rechazarse.');
++        $res = $this->despachar('POST', '/api/reservas', [], ['nombre_cliente' => 'X', 'comensales' => 0]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/reservas', [], [
++            'nombre_cliente' => 'Exceso', 'comensales' => 50,
++            'fecha_hora' => $this->futuro(10800), 'mesa_id' => $mesaId,
++        ]);
++        self::assertSame(409, $res->status(), 'Comensales sobre la capacidad debe dar 409.');
++
++        $res = $this->despachar('GET', '/api/reservas', ['estado' => 'CONFIRMADA']);
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/reservas/' . $reservaId);
++        self::assertSame(200, $res->status());
++        self::assertSame($reservaId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/reservas/zzzz0000000000000000res');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/reservas/' . $reservaId, [], ['comensales' => 3]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/reservas/' . $reservaId . '/estado', [], ['estado' => 'VOLANDO']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/reservas/' . $reservaId . '/estado', [], ['estado' => 'CANCELADA']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/reservas/' . $reservaId . '/estado', [], ['estado' => 'COMPLETADA']);
++        self::assertSame(409, $res->status(), 'Solo las reservas CONFIRMADA cambian de estado.');
++
++        $res = $this->despachar('POST', '/api/reservas', [], [
++            'nombre_cliente' => 'Reserva Desechable', 'comensales' => 2, 'fecha_hora' => $this->futuro(14400),
++        ]);
++        self::assertSame(201, $res->status());
++        $reservaBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/reservas/' . $reservaBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/reservas/zzzz0000000000000000res');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // PEDIDOS
++    // ==========================================================================
++
++    public function testPedidos(): void
++    {
++        $this->sesionAdmin();
++        $productoId = $this->catalogoBasico()['producto_id'];
++
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'canal' => 'TELEFONO',
++            'modalidad' => 'RECOGER',
++            'nombre_cliente' => 'Pedido Cobertura',
++            'telefono_cliente' => '6645556667',
++            'consentimiento_contacto' => true, // todo canal != POS lo exige (LFPDPPP).
++            'items' => [['producto_id' => $productoId, 'cantidad' => 2]],
++        ]);
++        self::assertSame(201, $res->status());
++        $pedidoId = (string) $this->data($res)['pedido_id'];
++
++        // Validaciones del controlador (422 con claves anidadas).
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'modalidad' => 'RECOGER', 'nombre_cliente' => 'X', 'canal' => 'POS', 'items' => [],
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'modalidad' => 'VUELO', 'nombre_cliente' => 'X',
++            'items' => [['producto_id' => $productoId, 'cantidad' => 'cero']],
++        ]);
++        self::assertSame(422, $res->status());
++        self::assertArrayHasKey('detalles', $this->json($res));
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'canal' => 'TELEFONO', 'modalidad' => 'LOCAL', 'nombre_cliente' => 'Sin Tele',
++            'consentimiento_contacto' => true,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1]],
++        ]);
++        self::assertSame(422, $res->status(), 'TELEFONO exige teléfono (regla del servicio).');
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'canal' => 'TELEFONO', 'modalidad' => 'LOCAL', 'nombre_cliente' => 'Sin Consentir',
++            'telefono_cliente' => '6645556667',
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1]],
++        ]);
++        self::assertSame(422, $res->status(), 'El canal TELEFONO exige consentimiento de contacto.');
++
++        // Listados con filtros (y filtro inválido 422).
++        $res = $this->despachar('GET', '/api/pedidos', ['estado' => 'PENDIENTE', 'pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/pedidos', ['canal' => 'POS', 'buscar' => 'Cobertura']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/pedidos', ['estado' => 'FANTASMA']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/pedidos/' . $pedidoId);
++        self::assertSame(200, $res->status());
++        self::assertSame($pedidoId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/pedidos/zzzz0000000000000000ped');
++        self::assertSame(404, $res->status());
++
++        // Actualización (solo PENDIENTE) y transiciones de estado.
++        $res = $this->despachar('PUT', '/api/pedidos/' . $pedidoId, [], ['notas' => 'Sin cebolla']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/pedidos/' . $pedidoId . '/transicion', [], ['estado' => 'VUELO']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/pedidos/' . $pedidoId . '/transicion', [], ['estado' => 'ENTREGADO']);
++        self::assertSame(409, $res->status(), 'PENDIENTE -> ENTREGADO no es una transición válida.');
++        $res = $this->despachar('POST', '/api/pedidos/' . $pedidoId . '/transicion', [], ['estado' => 'EN_PREPARACION']);
++        self::assertSame(200, $res->status());
++
++        // Reprogramación válida (EN_PREPARACION) e inválida.
++        $res = $this->despachar('POST', '/api/pedidos/' . $pedidoId . '/reprogramar', [], [
++            'hora_programada' => $this->futuro(10800),
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/pedidos/' . $pedidoId . '/reprogramar', [], ['hora_programada' => 'maana']);
++        self::assertSame(422, $res->status());
++
++        // Borrado lógico: 409 fuera de PENDIENTE, 200 en PENDIENTE y 404.
++        $res = $this->despachar('DELETE', '/api/pedidos/' . $pedidoId);
++        self::assertSame(409, $res->status());
++        $res = $this->despachar('POST', '/api/pedidos', [], [
++            'modalidad' => 'LOCAL', 'nombre_cliente' => 'Pedido Desechable',
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1]],
++        ]);
++        self::assertSame(201, $res->status());
++        $pedidoBaja = (string) $this->data($res)['pedido_id'];
++        $res = $this->despachar('DELETE', '/api/pedidos/' . $pedidoBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/pedidos/zzzz0000000000000000ped');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // PROVEEDORES
++    // ==========================================================================
++
++    public function testProveedores(): void
++    {
++        $this->sesionAdmin();
++        $proveedorId = $this->proveedor();
++
++        $res = $this->despachar('POST', '/api/proveedores', [], ['razon_social' => 'Insumos Cobertura SA de CV']);
++        self::assertSame(409, $res->status(), 'Razón social duplicada debe dar 409.');
++        $res = $this->despachar('POST', '/api/proveedores', [], ['razon_social' => 'Mal Email', 'email' => 'no-es-email']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/proveedores', [], ['contacto' => 'sin razón social']);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/proveedores', ['pagina' => '1', 'buscar' => 'Cobertura']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/proveedores', ['activo' => '1']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/proveedores/' . $proveedorId);
++        self::assertSame(200, $res->status());
++        self::assertSame($proveedorId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/proveedores/zzzz0000000000000000prv');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/proveedores/' . $proveedorId, [], ['contacto' => 'Laurita']);
++        self::assertSame(200, $res->status());
++
++        $res = $this->despachar('POST', '/api/proveedores', [], ['razon_social' => 'Proveedor Desechable']);
++        self::assertSame(201, $res->status());
++        $proveedorBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/proveedores/' . $proveedorBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/proveedores/zzzz0000000000000000prv');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // COMPRAS Y CUENTAS POR PAGAR
++    // ==========================================================================
++
++    public function testCompras(): void
++    {
++        $this->sesionAdmin();
++        $proveedorId = $this->proveedor();
++        $productoId = $this->catalogoBasico()['ingrediente_id'];
++
++        $res = $this->despachar('POST', '/api/compras/ordenes', [], [
++            'proveedor_id' => $proveedorId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 5, 'precio_unitario' => '10.00']],
++        ]);
++        self::assertSame(201, $res->status());
++        $cuerpo = $this->json($res);
++        $ordenId = (string) $cuerpo['data']['id'];
++        self::assertSame('EMITIDA', (string) $cuerpo['data']['estado']);
++        $itemId = (string) $cuerpo['data']['items'][0]['id'];
++
++        $res = $this->despachar('POST', '/api/compras/ordenes', [], ['proveedor_id' => $proveedorId]);
++        self::assertSame(422, $res->status(), 'Una orden sin items debe dar 422.');
++        $res = $this->despachar('POST', '/api/compras/ordenes', [], ['items' => [['producto_id' => $productoId]]]);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/compras/ordenes', ['estado' => 'EMITIDA', 'pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/compras/ordenes', ['estado' => 'FANTASMA']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/compras/ordenes/' . $ordenId);
++        self::assertSame(200, $res->status());
++        self::assertSame($ordenId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/compras/ordenes/zzzz0000000000000000ord');
++        self::assertSame(404, $res->status());
++
++        // Recepción parcial (200) y validaciones de items.
++        $res = $this->despachar('POST', '/api/compras/ordenes/' . $ordenId . '/recibir', [], [
++            'items' => [['item_orden_id' => $itemId, 'cantidad' => 5]], 'notas' => 'Recepción completa',
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++        $res = $this->despachar('POST', '/api/compras/ordenes/' . $ordenId . '/recibir', [], ['items' => []]);
++        self::assertSame(422, $res->status());
++
++        // Cuentas por pagar generadas por la recepción.
++        $res = $this->despachar('GET', '/api/compras/cuentas-pagar', ['estado' => 'PENDIENTE', 'pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $cuentaId = (string) $cuerpo['data'][0]['id'];
++        $res = $this->despachar('GET', '/api/compras/cuentas-pagar/zzzz0000000000000000cue');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('GET', '/api/compras/cuentas-pagar/' . $cuentaId);
++        self::assertSame(200, $res->status());
++
++        $res = $this->despachar('POST', '/api/compras/cuentas-pagar/' . $cuentaId . '/pagar', [], [
++            'monto' => '10.00', 'metodo' => 'BITCOIN',
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/compras/cuentas-pagar/' . $cuentaId . '/pagar', [], [
++            'monto' => '10.00', 'metodo' => 'EFECTIVO', 'notas' => 'Abono parcial',
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++
++        // Cancelación de una orden EMITIDA (y su 422 sin motivo).
++        $res = $this->despachar('POST', '/api/compras/ordenes', [], [
++            'proveedor_id' => $proveedorId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1, 'precio_unitario' => '4.00']],
++        ]);
++        self::assertSame(201, $res->status());
++        $ordenBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('POST', '/api/compras/ordenes/' . $ordenBaja . '/cancelar', [], []);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/compras/ordenes/' . $ordenBaja . '/cancelar', [], ['motivo' => 'Error de captura']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/compras/ordenes/' . $ordenBaja . '/cancelar', [], ['motivo' => 'Otra vez']);
++        self::assertSame(409, $res->status(), 'Una orden CANCELADA no se vuelve a cancelar.');
++    }
++
++    // ==========================================================================
++    // TURNOS Y PROPINAS
++    // ==========================================================================
++
++    public function testTurnos(): void
++    {
++        $this->sesionAdmin();
++        $admin = $this->admin();
++
++        // Configuración de propinas: 404 sin config, alta (200) y 422.
++        $res = $this->despachar('GET', '/api/turnos/propinas/config');
++        self::assertSame(404, $res->status(), 'Sin configuración de propinas debe dar 404.');
++        $res = $this->despachar('PUT', '/api/turnos/propinas/config', [], [
++            'metodo' => 'IGUAL', 'porcentaje_cocina' => '10', 'porcentaje_servicio' => '90',
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('PUT', '/api/turnos/propinas/config', [], [
++            'metodo' => 'AZAR', 'porcentaje_cocina' => '10', 'porcentaje_servicio' => '90',
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/turnos/propinas/config');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++
++        // Programación de turnos.
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => $admin['id'],
++            'hora_inicio' => $this->futuro(3600),
++            'hora_fin' => $this->futuro(32400),
++        ]);
++        self::assertSame(201, $res->status());
++        $turnoId = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => $admin['id'],
++            'hora_inicio' => $this->futuro(7200),
++            'hora_fin' => $this->futuro(7200),
++        ]);
++        self::assertSame(422, $res->status(), 'hora_fin igual a hora_inicio debe dar 422.');
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => 'zzzz0000000000000000usr',
++            'hora_inicio' => $this->futuro(3600),
++            'hora_fin' => $this->futuro(32400),
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => $admin['id'],
++            'hora_inicio' => $this->futuro(5400),
++            'hora_fin' => $this->futuro(7200),
++        ]);
++        self::assertSame(409, $res->status(), 'Un turno traslapado debe dar 409.');
++
++        $res = $this->despachar('GET', '/api/turnos', ['pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/turnos/' . $turnoId);
++        self::assertSame(200, $res->status());
++        self::assertSame($turnoId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/turnos/zzzz0000000000000000tur');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/turnos/' . $turnoId, [], ['notas' => 'Turno de prueba']);
++        self::assertSame(200, $res->status());
++
++        // Ciclo PROGRAMADO -> EN_CURSO -> CERRADO. iniciar() YA abre la
++        // asistencia de entrada (asistenciaInsert dentro de la transacción):
++        // la salida la cierra y una segunda entrada vuelve a abrirla para
++        // que cerrar() encuentre una asistencia abierta.
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/iniciar');
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/iniciar');
++        self::assertSame(409, $res->status(), 'Un turno EN_CURSO no se vuelve a iniciar.');
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/asistencia', [], ['accion' => 'vuelo']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/asistencia', [], ['accion' => 'salida']);
++        self::assertSame(200, $res->status(), 'Cierra la asistencia que iniciar() dejó abierta.');
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/asistencia', [], ['accion' => 'salida']);
++        self::assertSame(409, $res->status(), 'No hay dos salidas sin una nueva entrada.');
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/asistencia', [], ['accion' => 'entrada']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoId . '/cerrar');
++        self::assertSame(200, $res->status());
++
++        // Distribución de propinas del turno cerrado (y sus errores).
++        $res = $this->despachar('GET', '/api/turnos/propinas/distribucion', ['turno_id' => $turnoId]);
++        self::assertSame(200, $res->status());
++        $datos = $this->data($res);
++        foreach (['total_propinas', 'metodo', 'desglose'] as $clave) {
++            self::assertArrayHasKey($clave, $datos);
++        }
++        $res = $this->despachar('GET', '/api/turnos/propinas/distribucion');
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/turnos/propinas/distribucion', ['turno_id' => 'zzzz0000000000000000tur']);
++        self::assertSame(404, $res->status());
++
++        // Ausencia y borrado de turnos PROGRAMADO.
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => $admin['id'],
++            'hora_inicio' => $this->futuro(90000),
++            'hora_fin' => $this->futuro(118800),
++        ]);
++        self::assertSame(201, $res->status());
++        $turnoAusente = (string) $this->data($res)['id'];
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoAusente . '/marcar-ausente');
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/turnos/' . $turnoAusente . '/iniciar');
++        self::assertSame(409, $res->status(), 'Un turno AUSENTE no se puede iniciar.');
++
++        $res = $this->despachar('POST', '/api/turnos', [], [
++            'usuario_id' => $admin['id'],
++            'hora_inicio' => $this->futuro(180000),
++            'hora_fin' => $this->futuro(208800),
++        ]);
++        self::assertSame(201, $res->status());
++        $turnoBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/turnos/' . $turnoBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/turnos/' . $turnoId);
++        self::assertSame(409, $res->status(), 'Un turno CERRADO no se puede borrar.');
++        $res = $this->despachar('DELETE', '/api/turnos/zzzz0000000000000000tur');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // USUARIOS
++    // ==========================================================================
++
++    public function testUsuarios(): void
++    {
++        $this->sesionAdmin();
++        $admin = $this->admin();
++
++        // Los usuarios operativos se asocian a un empleado ACTIVO: se
++        // siembran dos empleados propios para el CAJERO y el COCINA.
++        $res = $this->despachar('POST', '/api/empleados', [], [
++            'nombre' => 'Empleado', 'apellido_paterno' => 'Cajero Cob',
++        ]);
++        self::assertSame(201, $res->status());
++        $empleadoCajero = (string) $this->data($res)['id'];
++        $res = $this->despachar('POST', '/api/empleados', [], [
++            'nombre' => 'Empleado', 'apellido_paterno' => 'Cocina Cob',
++        ]);
++        self::assertSame(201, $res->status());
++        $empleadoCocina = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'cajero-cob@cig.test',
++            'password' => 'ClaveSegura9',
++            'nombre_completo' => 'Cajero Cobertura',
++            'rol' => 'CAJERO',
++            'empleado_id' => $empleadoCajero,
++        ]);
++        self::assertSame(201, $res->status());
++        $usuarioId = (string) $this->data($res)['id'];
++
++        // Sin empleado asociado el usuario operativo se rechaza (422).
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'sin-empleado@cig.test', 'password' => 'ClaveSegura9', 'rol' => 'CAJERO',
++        ]);
++        self::assertSame(422, $res->status(), 'Un usuario operativo exige empleado activo.');
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'cajero-cob@cig.test', 'password' => 'ClaveSegura9', 'rol' => 'CAJERO',
++            'nombre_completo' => 'Duplicado', 'empleado_id' => $empleadoCocina,
++        ]);
++        self::assertSame(409, $res->status(), 'Email duplicado debe dar 409: ' . $res->body());
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'rol-malo@cig.test', 'password' => 'ClaveSegura9', 'rol' => 'DUEÑO',
++            'nombre_completo' => 'Rol Malo',
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'mal', 'password' => 'ClaveSegura9', 'rol' => 'CAJERO',
++            'nombre_completo' => 'Email Malo',
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'empleado-tomado@cig.test', 'password' => 'ClaveSegura9', 'rol' => 'CAJERO',
++            'nombre_completo' => 'Empleado Tomado', 'empleado_id' => $admin['empleado_id'],
++        ]);
++        self::assertSame(409, $res->status(), 'Un empleado ya vinculado debe dar 409 (regla 1:1).');
++
++        $res = $this->despachar('GET', '/api/usuarios', ['pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('total', $cuerpo);
++        self::assertGreaterThanOrEqual(2, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/usuarios/' . $usuarioId);
++        self::assertSame(200, $res->status());
++        self::assertSame($usuarioId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/usuarios/zzzz0000000000000000usr');
++        self::assertSame(404, $res->status());
++
++        $res = $this->despachar('PUT', '/api/usuarios/' . $usuarioId, [], ['nombre_completo' => 'Cajero Cobertura Dos']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('PUT', '/api/usuarios/' . $usuarioId, [], ['empleado_id' => '']);
++        self::assertSame(422, $res->status(), 'Desasociar a un usuario operativo de su empleado se rechaza.');
++        $res = $this->despachar('PUT', '/api/usuarios/' . $usuarioId, [], ['rol' => 'DUEÑO']);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('POST', '/api/usuarios/' . $usuarioId . '/bloquear', [], [
++            'bloquear' => true, 'motivo' => 'Prueba de bloqueo',
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['bloqueado']);
++        $res = $this->despachar('POST', '/api/usuarios/' . $usuarioId . '/bloquear', [], ['motivo' => 'sin bandera']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/usuarios/' . $usuarioId . '/bloquear', [], ['bloquear' => false]);
++        self::assertSame(200, $res->status());
++        self::assertFalse($this->data($res)['bloqueado']);
++
++        $res = $this->despachar('POST', '/api/usuarios', [], [
++            'email' => 'cocina-cob@cig.test', 'password' => 'ClaveSegura9', 'rol' => 'COCINA',
++            'nombre_completo' => 'Cocina Cobertura', 'empleado_id' => $empleadoCocina,
++        ]);
++        self::assertSame(201, $res->status());
++        $usuarioBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/usuarios/' . $usuarioBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/usuarios/' . $usuarioId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/usuarios/zzzz0000000000000000usr');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // REPORTES (ANTES de Caja/Ventas: la conciliación sin cierres da 404)
++    // ==========================================================================
++
++    public function testReportes(): void
++    {
++        $this->sesionAdmin();
++        $this->reiniciarCaja(); // sin cierres previos: la conciliación da 404.
++
++        // Listado y catálogo de tipos.
++        $res = $this->despachar('GET', '/api/reportes', ['pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        foreach (['data', 'total', 'pagina', 'por_pagina'] as $clave) {
++            self::assertArrayHasKey($clave, $cuerpo);
++        }
++        $res = $this->despachar('GET', '/api/reportes/tipos');
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(8, count($this->data($res)));
++        $res = $this->despachar('GET', '/api/reportes/zzzz0000000000000000rep');
++        self::assertSame(404, $res->status());
++
++        // Generación en los tres formatos.
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'INVENTARIO_ACTUAL', 'formato' => 'CSV']);
++        self::assertSame(201, $res->status());
++        $reporteCsv = (string) $this->data($res)['id'];
++        self::assertSame('COMPLETADO', (string) $this->data($res)['estado']);
++
++        $res = $this->despachar('POST', '/api/reportes', [], [
++            'tipo' => 'VENTAS_DIARIAS',
++            'formato' => 'PDF',
++            'parametros' => ['fecha_desde' => '2026-12-01', 'fecha_hasta' => '2026-12-31'],
++        ]);
++        self::assertSame(201, $res->status());
++        $reportePdf = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/reportes', [], [
++            'tipo' => 'CLIENTES_TOP',
++            'formato' => 'XLSX',
++            'parametros' => ['limite' => 5],
++        ]);
++        self::assertSame(201, $res->status());
++
++        // Validaciones de generación.
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'TIPO_FANTASMA', 'formato' => 'CSV']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'INVENTARIO_ACTUAL', 'formato' => 'TXT']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'INVENTARIO_ACTUAL']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/reportes', [], [
++            'tipo' => 'INVENTARIO_ACTUAL', 'formato' => 'CSV', 'parametros' => 'no-objeto',
++        ]);
++        self::assertSame(422, $res->status());
++
++        // Conciliación SIN cierres de caja: el reporte queda FALLIDO (404).
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'CONCILIACION_CAJA', 'formato' => 'CSV']);
++        self::assertSame(404, $res->status(), 'Sin cierres de caja no hay conciliación.');
++        $consulta = self::$pdo->query("SELECT id FROM reportes WHERE estado = 'FALLIDO' LIMIT 1");
++        $fallidoId = (string) ($consulta->fetch(PDO::FETCH_ASSOC)['id'] ?? '');
++        self::assertNotSame('', $fallidoId, 'El intento fallido debe persistir en estado FALLIDO.');
++        $res = $this->despachar('GET', '/api/reportes/' . $fallidoId);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/reportes/' . $fallidoId . '/descargar');
++        self::assertSame(404, $res->status(), 'Un reporte FALLIDO no se descarga.');
++
++        // Detalle, descarga con integridad y filtros del listado.
++        $res = $this->despachar('GET', '/api/reportes/' . $reporteCsv);
++        self::assertSame(200, $res->status());
++        self::assertSame($reporteCsv, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/reportes/' . $reporteCsv . '/descargar');
++        self::assertSame(200, $res->status());
++        $cabeceras = $res->headers();
++        self::assertArrayHasKey('Content-Disposition', $cabeceras);
++        self::assertArrayHasKey('X-Integrity-SHA256', $cabeceras);
++        self::assertNotSame('', $res->body());
++        $res = $this->despachar('GET', '/api/reportes/zzzz0000000000000000rep/descargar');
++        self::assertSame(404, $res->status());
++
++        $res = $this->despachar('GET', '/api/reportes', ['tipo' => 'VENTAS_DIARIAS', 'por_pagina' => '5']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/reportes', ['estado' => 'COMPLETADO']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/reportes', ['estado' => 'FALLIDO']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('GET', '/api/reportes', ['tipo' => 'TIPO_FANTASMA']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/reportes', ['estado' => 'IMAGINARIO']);
++        self::assertSame(422, $res->status());
++    }
++
++    // ==========================================================================
++    // CAJA
++    // ==========================================================================
++
++    public function testCaja(): void
++    {
++        $this->sesionAdmin();
++        $this->reiniciarCaja();
++
++        $res = $this->despachar('GET', '/api/caja/actual');
++        self::assertSame(200, $res->status());
++        self::assertNull($this->json($res)['data'], 'Sin apertura la sesión activa es null.');
++
++        $res = $this->despachar('POST', '/api/caja/apertura', [], [
++            'apertura_mxn' => '100.00', 'apertura_usd' => '10.00', 'tipo_cambio_dia' => '17.00',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/caja/apertura', [], [
++            'apertura_mxn' => '1.00', 'apertura_usd' => '1.00', 'tipo_cambio_dia' => '17.00',
++        ]);
++        self::assertSame(409, $res->status(), 'No se abre caja dos veces.');
++        $res = $this->despachar('POST', '/api/caja/apertura', [], ['apertura_mxn' => '100.00']);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('POST', '/api/caja/gastos', [], [
++            'descripcion' => 'Material de limpieza', 'monto' => '1.00', 'moneda' => 'MXN',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/caja/gastos', [], ['descripcion' => 'x', 'monto' => '1.00', 'moneda' => 'EUR']);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/caja/gastos', ['pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/caja/resumen');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++        $res = $this->despachar('GET', '/api/caja/actual');
++        self::assertSame(200, $res->status());
++        self::assertIsArray($this->data($res));
++
++        // Cierre cuadrado (sin autorización) y segundo cierre 409.
++        $res = $this->despachar('POST', '/api/caja/cierre', [], [
++            'efectivo_real_mxn' => '99.00', 'efectivo_real_usd' => '10.00', 'notas' => 'Cuadre exacto',
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/caja/cierre', [], [
++            'efectivo_real_mxn' => '99.00', 'efectivo_real_usd' => '10.00',
++        ]);
++        self::assertSame(409, $res->status(), 'Sin sesión abierta el cierre se rechaza.');
++        $res = $this->despachar('POST', '/api/caja/cierre', [], ['efectivo_real_mxn' => '1.00']);
++        self::assertSame(422, $res->status());
++
++        // La conciliación AHORA encuentra el cierre reciente (rama feliz).
++        $res = $this->despachar('POST', '/api/reportes', [], ['tipo' => 'CONCILIACION_CAJA', 'formato' => 'CSV']);
++        self::assertSame(201, $res->status());
++        self::assertSame('COMPLETADO', (string) $this->data($res)['estado']);
++
++        // Apertura + cierre con diferencia excedida: exige contraseña de
++        // gerencia; la del ADMIN sembrado la autoriza (200).
++        $res = $this->despachar('POST', '/api/caja/apertura', [], [
++            'apertura_mxn' => '100.00', 'apertura_usd' => '10.00', 'tipo_cambio_dia' => '17.00',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/caja/cierre', [], [
++            'efectivo_real_mxn' => '50.00', 'efectivo_real_usd' => '10.00',
++        ]);
++        self::assertSame(403, $res->status(), 'Sin contraseña de gerencia la diferencia excedida se rechaza.');
++        $res = $this->despachar('POST', '/api/caja/cierre', [], [
++            'efectivo_real_mxn' => '50.00', 'efectivo_real_usd' => '10.00',
++            'autorizacion_password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(200, $res->status(), 'La contraseña del ADMIN autoriza el descuadre.');
++    }
++
++    // ==========================================================================
++    // VENTAS
++    // ==========================================================================
++
++    public function testVentas(): void
++    {
++        $this->sesionAdmin();
++        $this->reiniciarCaja();
++        $productoId = $this->catalogoBasico()['producto_id'];
++
++        // Sin caja abierta el alta de venta se rechaza (409).
++        $res = $this->despachar('POST', '/api/ventas', [], $this->ventaValida($productoId));
++        self::assertSame(409, $res->status(), 'Debe abrir caja antes de registrar ventas.');
++
++        $res = $this->despachar('POST', '/api/caja/apertura', [], [
++            'apertura_mxn' => '100.00', 'apertura_usd' => '10.00', 'tipo_cambio_dia' => '17.00',
++        ]);
++        self::assertSame(201, $res->status());
++
++        $res = $this->despachar('POST', '/api/ventas', [], $this->ventaValida($productoId));
++        self::assertSame(201, $res->status(), 'La venta válida con caja abierta debe registrarse.');
++        $datos = $this->data($res);
++        foreach (['venta_id', 'numero_venta', 'monto_total'] as $clave) {
++            self::assertArrayHasKey($clave, $datos);
++        }
++        $ventaId = (string) $datos['venta_id'];
++
++        // Venta con descuento manual y propina (ramas de validarVenta).
++        $cuerpo = $this->ventaValida($productoId);
++        $cuerpo['descuento'] = ['monto' => '10.00', 'motivo' => 'Cortesía de la casa'];
++        $cuerpo['propina'] = '5.00';
++        $cuerpo['pagos'][0]['monto'] = '95.00';
++        $cuerpo['pagos'][0]['monto_recibido'] = '95.00';
++        $res = $this->despachar('POST', '/api/ventas', [], $cuerpo);
++        self::assertSame(201, $res->status());
++        $ventaDescuento = (string) $this->data($res)['venta_id'];
++
++        // 422s de validarVenta: descuento roto, items no-array, pagos de más
++        // y modificador_ids inválido.
++        $cuerpo = $this->ventaValida($productoId);
++        $cuerpo['descuento'] = ['monto' => '10.00'];
++        $res = $this->despachar('POST', '/api/ventas', [], $cuerpo);
++        self::assertSame(422, $res->status());
++        $cuerpo = $this->ventaValida($productoId);
++        $cuerpo['items'] = 'no-array';
++        $res = $this->despachar('POST', '/api/ventas', [], $cuerpo);
++        self::assertSame(422, $res->status());
++        $cuerpo = $this->ventaValida($productoId);
++        $cuerpo['items'][0]['modificador_ids'] = 'no-array';
++        $res = $this->despachar('POST', '/api/ventas', [], $cuerpo);
++        self::assertSame(422, $res->status());
++        $cuerpo = $this->ventaValida($productoId);
++        $cuerpo['pagos'] = array_fill(0, 4, $cuerpo['pagos'][0]);
++        $res = $this->despachar('POST', '/api/ventas', [], $cuerpo);
++        self::assertSame(422, $res->status(), 'Máximo 3 pagos por venta.');
++
++        // Listados y detalle.
++        $res = $this->despachar('GET', '/api/ventas', ['estado' => 'COMPLETADA', 'pagina' => '1']);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(2, $cuerpo['total']);
++        $res = $this->despachar('GET', '/api/ventas', ['estado' => 'FANTASMA']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/ventas/' . $ventaId);
++        $datos = $this->data($res);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('items', $datos);
++        self::assertArrayHasKey('pagos', $datos);
++        $res = $this->despachar('GET', '/api/ventas/zzzz0000000000000000ven');
++        self::assertSame(404, $res->status());
++
++        // Anulación (solo ADMIN/GERENTE): 200, 422 y 409 al repetirla.
++        $res = $this->despachar('POST', '/api/ventas/' . $ventaDescuento . '/anular', [], []);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/ventas/' . $ventaDescuento . '/anular', [], ['motivo' => 'Error de captura']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/api/ventas/' . $ventaDescuento . '/anular', [], ['motivo' => 'Otra vez']);
++        self::assertSame(409, $res->status(), 'Una venta ANULADA no se anula dos veces.');
++    }
++
++    /**
++     * Cuerpo de venta válido (2 x 50.00 = 100.00, pago exacto en efectivo).
++     *
++     * @return array<string, mixed>
++     */
++    private function ventaValida(string $productoId): array
++    {
++        return [
++            'moneda' => 'MXN',
++            'propina' => '0.00',
++            'items' => [
++                ['producto_id' => $productoId, 'variante_id' => null, 'cantidad' => 2, 'modificador_ids' => []],
++            ],
++            'pagos' => [
++                [
++                    'metodo' => 'EFECTIVO', 'moneda' => 'MXN', 'monto' => '100.00', 'monto_recibido' => '100.00',
++                ],
++            ],
++        ];
++    }
++
++    // ==========================================================================
++    // POS Y DASHBOARD
++    // ==========================================================================
++
++    public function testPosYDashboard(): void
++    {
++        $this->sesionAdmin();
++
++        // El contrato POS se verifica con la caja abierta por este mismo
++        // test (independiente del orden de ejecución).
++        $this->reiniciarCaja();
++        $this->catalogoBasico(); // el POS muestra productos existan o no tests previos.
++        $res = $this->despachar('POST', '/api/caja/apertura', [], [
++            'apertura_mxn' => '100.00', 'apertura_usd' => '10.00', 'tipo_cambio_dia' => '17.00',
++        ]);
++        self::assertSame(201, $res->status());
++
++        $res = $this->despachar('GET', '/api/pos/catalogo');
++        self::assertSame(200, $res->status());
++        $datos = $this->data($res);
++        foreach (['categorias', 'productos', 'promociones', 'moneda', 'iva', 'caja_abierta', 'tipo_cambio_dia'] as $clave) {
++            self::assertArrayHasKey($clave, $datos, "El catálogo POS debe traer '$clave'.");
++        }
++        self::assertSame('MXN', $datos['moneda']);
++        self::assertTrue($datos['caja_abierta'], 'La apertura de este test deja la caja abierta.');
++        self::assertNotEmpty($datos['productos']);
++
++        $res = $this->despachar('GET', '/api/dashboard/kpis');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++    }
++
++    // ==========================================================================
++    // INVENTARIO
++    // ==========================================================================
++
++    public function testInventario(): void
++    {
++        $this->sesionAdmin();
++        $productoId = $this->catalogoBasico()['ingrediente_id'];
++        $almacenPrincipal = '0a1b2c3d4e5f60718293a4b6'; // 'Almacén Principal' (semilla).
++
++        // Almacenes: alta, detalle, edición y borrado.
++        $res = $this->despachar('POST', '/api/inventario/almacenes', [], [
++            'codigo' => 'ALM-COB', 'nombre' => 'Almacén Cobertura', 'descripcion' => 'Depósito de pruebas',
++        ]);
++        self::assertSame(201, $res->status());
++        $almacenId = (string) $this->data($res)['id'];
++        $res = $this->despachar('POST', '/api/inventario/almacenes', [], ['nombre' => 'sin codigo']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('GET', '/api/inventario/almacenes');
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(2, count($this->data($res)));
++        $res = $this->despachar('GET', '/api/inventario/almacenes/' . $almacenId);
++        self::assertSame(200, $res->status());
++        self::assertSame($almacenId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/inventario/almacenes/zzzz0000000000000000alm');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('PUT', '/api/inventario/almacenes/' . $almacenId, [], ['nombre' => 'Almacén Cobertura Dos']);
++        self::assertSame(200, $res->status());
++
++        // Movimientos ENTRADA/SALIDA y sus validaciones.
++        $res = $this->despachar('POST', '/api/inventario/movimientos', [], [
++            'tipo' => 'ENTRADA', 'almacen_id' => $almacenId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 50]],
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/movimientos', [], [
++            'tipo' => 'SALIDA', 'almacen_id' => $almacenId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 10]],
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/movimientos', [], [
++            'tipo' => 'SALIDA', 'almacen_id' => $almacenId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 9999]],
++        ]);
++        self::assertSame(409, $res->status(), 'Una salida mayor que la existencia debe dar 409.');
++        $res = $this->despachar('POST', '/api/inventario/movimientos', [], ['tipo' => 'SALIDA', 'items' => []]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/movimientos', [], [
++            'tipo' => 'INVENTARIO_FANTASMA', 'items' => [['producto_id' => $productoId, 'cantidad' => 1]],
++        ]);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/inventario/existencias', ['almacen_id' => $almacenId]);
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/inventario/existencias', ['bajo_stock' => '1']);
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('data', $this->json($res));
++        $res = $this->despachar('GET', '/api/inventario/movimientos', [
++            'tipo' => 'ENTRADA', 'producto_id' => $productoId, 'pagina' => '1',
++        ]);
++        $cuerpo = $this->json($res);
++        self::assertSame(200, $res->status());
++        self::assertGreaterThanOrEqual(1, $cuerpo['total']);
++
++        // Ajuste, transferencia y merma (200 + 422 de cada una).
++        $res = $this->despachar('POST', '/api/inventario/ajustes', [], [
++            'producto_id' => $productoId, 'cantidad_fisica' => '45', 'motivo' => 'Conteo físico',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/ajustes', [], [
++            'producto_id' => $productoId, 'cantidad_fisica' => '-5', 'motivo' => 'Negativo',
++        ]);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('POST', '/api/inventario/transferencias', [], [
++            'producto_id' => $productoId, 'cantidad' => 5,
++            'origen' => $almacenId, 'destino' => $almacenPrincipal, 'notas' => 'Reabastecimiento',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/transferencias', [], [
++            'producto_id' => $productoId, 'cantidad' => 5, 'origen' => $almacenId, 'destino' => $almacenId,
++        ]);
++        self::assertSame(422, $res->status(), 'Origen y destino deben ser distintos.');
++
++        $res = $this->despachar('POST', '/api/inventario/mermas', [], [
++            'producto_id' => $productoId, 'cantidad' => '2', 'motivo' => 'Derrame', 'justificacion' => 'Accidente',
++        ]);
++        self::assertSame(201, $res->status());
++        $res = $this->despachar('POST', '/api/inventario/mermas', [], [
++            'producto_id' => $productoId, 'cantidad' => '0', 'motivo' => 'Nada',
++        ]);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('POST', '/api/inventario/almacenes', [], ['codigo' => 'ALM-DEL', 'nombre' => 'Temporal']);
++        self::assertSame(201, $res->status());
++        $almacenBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/inventario/almacenes/' . $almacenBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/inventario/almacenes/zzzz0000000000000000alm');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // PROMOCIONES
++    // ==========================================================================
++
++    public function testPromociones(): void
++    {
++        $this->sesionAdmin();
++        $productoId = $this->catalogoBasico()['producto_id'];
++
++        $res = $this->despachar('POST', '/api/promociones', [], [
++            'nombre' => 'Promo Cobertura',
++            'tipo' => 'PORCENTAJE',
++            'valor' => '10.00',
++            'fecha_inicio' => gmdate('Y-m-d'),
++            'fecha_fin' => gmdate('Y-m-d', time() + 7 * 86400),
++        ]);
++        self::assertSame(201, $res->status());
++        $promocionId = (string) $this->data($res)['id'];
++
++        $res = $this->despachar('POST', '/api/promociones', [], [
++            'nombre' => 'Promo Cobertura', 'tipo' => 'PORCENTAJE', 'valor' => '10.00',
++            'fecha_inicio' => gmdate('Y-m-d'), 'fecha_fin' => gmdate('Y-m-d', time() + 86400),
++        ]);
++        self::assertSame(409, $res->status(), 'Nombre duplicado debe dar 409.');
++        $res = $this->despachar('POST', '/api/promociones', [], [
++            'nombre' => 'Promo Rota', 'tipo' => 'MAGIA', 'valor' => '10.00',
++            'fecha_inicio' => gmdate('Y-m-d'), 'fecha_fin' => gmdate('Y-m-d', time() + 86400),
++        ]);
++        self::assertSame(422, $res->status());
++
++        $res = $this->despachar('GET', '/api/promociones');
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res));
++        $res = $this->despachar('GET', '/api/promociones/' . $promocionId);
++        self::assertSame(200, $res->status());
++        self::assertSame($promocionId, (string) $this->data($res)['id']);
++        $res = $this->despachar('GET', '/api/promociones/zzzz0000000000000000pro');
++        self::assertSame(404, $res->status());
++
++        $res = $this->despachar('PUT', '/api/promociones/' . $promocionId, [], ['valor' => '15.00']);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('PUT', '/api/promociones/' . $promocionId, [], ['reglas' => 'no-array']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/promociones/' . $promocionId, [], ['estado' => 'INACTIVA']);
++        self::assertSame(200, $res->status());
++
++        // Vista previa del descuento (contrato monto/etiqueta/aplica).
++        $res = $this->despachar('POST', '/api/promociones/vista-previa', [], [
++            'promocion_id' => $promocionId,
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1, 'precio_unitario' => '50.00']],
++        ]);
++        self::assertSame(200, $res->status());
++        $datos = $this->data($res);
++        foreach (['monto', 'etiqueta', 'aplica'] as $clave) {
++            self::assertArrayHasKey($clave, $datos);
++        }
++        $res = $this->despachar('POST', '/api/promociones/vista-previa', [], ['promocion_id' => $promocionId]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/api/promociones/vista-previa', [], [
++            'promocion_id' => 'zzzz0000000000000000pro',
++            'items' => [['producto_id' => $productoId, 'cantidad' => 1, 'precio_unitario' => '50.00']],
++        ]);
++        self::assertSame(404, $res->status());
++
++        $res = $this->despachar('POST', '/api/promociones', [], [
++            'nombre' => 'Promo Desechable', 'tipo' => 'MONTO_FIJO', 'valor' => '5.00',
++            'fecha_inicio' => gmdate('Y-m-d'), 'fecha_fin' => gmdate('Y-m-d', time() + 86400),
++        ]);
++        self::assertSame(201, $res->status());
++        $promocionBaja = (string) $this->data($res)['id'];
++        $res = $this->despachar('DELETE', '/api/promociones/' . $promocionBaja);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('DELETE', '/api/promociones/zzzz0000000000000000pro');
++        self::assertSame(404, $res->status());
++    }
++
++    // ==========================================================================
++    // CONFIGURACIÓN
++    // ==========================================================================
++
++    public function testConfiguracion(): void
++    {
++        $this->sesionAdmin();
++
++        $res = $this->despachar('GET', '/api/configuracion');
++        self::assertSame(200, $res->status());
++        $datos = $this->data($res);
++        self::assertSame('MXN', (string) $datos['general']['moneda']);
++        self::assertArrayHasKey('temas', $datos);
++        self::assertArrayHasKey('mfa', $datos);
++
++        // Actualización válida (persiste en el directorio temporal del
++        // contenedor, nunca en config/ real).
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['por_pagina' => 25, 'moneda' => 'MXN']);
++        self::assertSame(200, $res->status());
++        self::assertSame(25, (int) $this->data($res)['general']['por_pagina']);
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['iva' => ['tasa' => '8.00']]);
++        self::assertSame(200, $res->status());
++        self::assertSame('8.00', (string) $this->data($res)['general']['iva']['tasa']);
++
++        // Validaciones: cuerpo vacío, clave no editable, URL malformada y
++        // valor fuera del dominio.
++        $res = $this->despachar('PUT', '/api/configuracion', [], []);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['clave_inventada' => 'x']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['url' => 'localhost']);
++        self::assertSame(422, $res->status(), 'Un hostname suelto no es una URL válida (TASK-PENTEST-001).');
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['moneda' => 'EUR']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/configuracion', [], ['por_pagina' => 2]);
++        self::assertSame(422, $res->status());
++
++        // Políticas MFA por rol.
++        $res = $this->despachar('GET', '/api/configuracion/mfa');
++        self::assertSame(200, $res->status());
++        self::assertArrayHasKey('politicas', $this->data($res));
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], [
++            'politicas' => [['rol' => 'CAJERO', 'requerido' => false]],
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertNotEmpty($this->data($res)['politicas']);
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], ['politicas' => []]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], ['politicas' => ['no-objeto']]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], ['politicas' => [['rol' => 'DUEÑO', 'requerido' => true]]]);
++        self::assertSame(422, $res->status());
++    }
++
++    // ==========================================================================
++    // PÁGINAS HTML (PaginasController + PantallasController + PerfilController::index)
++    // ==========================================================================
++
++    public function testPaginasHtml(): void
++    {
++        $this->sesionAdmin();
++        $rutas = [
++            '/', '/catalogo', '/empleados', '/usuarios', '/turnos', '/clientes', '/mesas',
++            '/reservaciones', '/pedidos', '/proveedores', '/compras', '/inventario',
++            '/promociones', '/ventas', '/caja', '/configuracion', '/pos', '/kds',
++            '/reportes', '/perfil',
++        ];
++        foreach ($rutas as $ruta) {
++            $res = $this->despachar('GET', $ruta);
++            self::assertSame(200, $res->status(), "La página $ruta debe renderizar.");
++            self::assertStringContainsString('<!doctype html', strtolower($res->body()));
++            self::assertStringContainsString('CIG RESTAURANT', $res->body());
++        }
++
++        // Router: 404 de ruta inexistente y 405 de método no permitido.
++        $res = $this->despachar('GET', '/ruta-que-no-existe-cobertura');
++        self::assertSame(404, $res->status());
++        $res = $this->despachar('DELETE', '/api/caja/actual');
++        self::assertSame(405, $res->status());
++    }
++
++    // ==========================================================================
++    // PERFIL PROPIO (tema + ciclo MFA)
++    // ==========================================================================
++
++    public function testPerfil(): void
++    {
++        $admin = $this->sesionAdmin();
++        [, $container] = $this->construirApp();
++
++        // El INSERT de setup omite la columna id (esquema 001): se siembra la
++        // fila centinela para que generarSecretPendiente tome la vía UPDATE.
++        $borrar = self::$pdo->prepare('DELETE FROM user_mfa WHERE usuario_id = :id');
++        $borrar->execute(['id' => $admin['id']]);
++        $centinela = self::$pdo->prepare(
++            'INSERT INTO user_mfa (id, usuario_id, secreto_cifrado, activo, creado_en)'
++            . ' VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)'
++        );
++        $centinela->execute([new_id(), $admin['id'], 'centinela-no-cifrado']);
++
++        // Tema por JSON (fetch) y por formulario (flash + redirect).
++        $res = $this->despachar('POST', '/perfil/tema', [], ['tema' => 'theme-dark'], ['accept' => 'application/json']);
++        self::assertSame(200, $res->status());
++        self::assertSame('theme-dark', (string) $this->data($res)['tema']);
++        $res = $this->despachar('POST', '/perfil/tema', [], ['tema' => 'theme-light']);
++        self::assertSame(302, $res->status(), 'Sin cabecera accept el tema cambia por formulario.');
++        self::assertSame('/perfil', $res->headers()['Location'] ?? '');
++        $res = $this->despachar('POST', '/perfil/tema', [], ['tema' => ''], ['accept' => 'application/json']);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/perfil/tema', [], ['tema' => 'theme-no-existe'], ['accept' => 'application/json']);
++        self::assertSame(422, $res->status());
++        // El mismo error por formulario (sin accept) va por flash + redirect.
++        $res = $this->despachar('POST', '/perfil/tema', [], ['tema' => '']);
++        self::assertSame(302, $res->status());
++        self::assertSame('/perfil', $res->headers()['Location'] ?? '');
++
++        // Página de perfil (mfa_activo aún en false).
++        $res = $this->despachar('GET', '/perfil');
++        self::assertSame(200, $res->status());
++
++        // Ciclo MFA: setup, activación con código inválido, activación válida
++        // (TOTP calculado con el secreto devuelto) y desactivación completa.
++        $res = $this->despachar('GET', '/perfil/mfa/setup');
++        self::assertSame(200, $res->status());
++        $setup = $this->data($res);
++        foreach (['secreto', 'uri'] as $clave) {
++            self::assertArrayHasKey($clave, $setup);
++        }
++        $res = $this->despachar('POST', '/perfil/mfa/activar', [], ['codigo_totp' => '12']);
++        self::assertSame(422, $res->status(), 'El código TOTP debe ser de 6 dígitos.');
++        $res = $this->despachar('POST', '/perfil/mfa/activar', [], ['codigo_totp' => '123456']);
++        self::assertSame(422, $res->status(), 'Un código arbitrario no verifica.');
++
++        $codigoValido = (new Totp($container->make(Config::class)))->code((string) $setup['secreto']);
++        $res = $this->despachar('POST', '/perfil/mfa/activar', [], ['codigo_totp' => $codigoValido]);
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['activado']);
++
++        // La página ahora refleja el MFA activo.
++        $res = $this->despachar('GET', '/perfil');
++        self::assertSame(200, $res->status());
++
++        // Desactivación: código incorrecto, contraseña incorrecta y éxito.
++        $res = $this->despachar('POST', '/perfil/mfa/desactivar', [], [
++            'codigo_totp' => '000000', 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(422, $res->status(), 'El código TOTP incorrecto se rechaza.');
++        $res = $this->despachar('POST', '/perfil/mfa/desactivar', [], [
++            'codigo_totp' => $codigoValido, 'password' => 'WrongPass9',
++        ]);
++        self::assertSame(401, $res->status(), 'La contraseña incorrecta se rechaza.');
++        $res = $this->despachar('POST', '/perfil/mfa/desactivar', [], [
++            'codigo_totp' => '123456', 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(422, $res->status());
++        $res = $this->despachar('POST', '/perfil/mfa/desactivar', [], [
++            'codigo_totp' => $codigoValido, 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['desactivado']);
++
++        // Con la política MFA del ADMIN en obligatorio, desactivar se
++        // rechaza con 403 (rama de rolRequiereMfa del controlador).
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], [
++            'politicas' => [['rol' => 'ADMIN', 'requerido' => true]],
++        ]);
++        self::assertSame(200, $res->status());
++        $res = $this->despachar('POST', '/perfil/mfa/desactivar', [], [
++            'codigo_totp' => $codigoValido, 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(403, $res->status(), 'La política obligatoria impide desactivar el MFA.');
++        $res = $this->despachar('PUT', '/api/configuracion/mfa', [], [
++            'politicas' => [['rol' => 'ADMIN', 'requerido' => false]],
++        ]);
++        self::assertSame(200, $res->status(), 'La política del ADMIN vuelve a quedar opcional.');
++
++        // Sin secreto pendiente la reactivación se rechaza.
++        $res = $this->despachar('POST', '/perfil/mfa/activar', [], ['codigo_totp' => '123456']);
++        self::assertSame(422, $res->status());
++    }
++
++    // ==========================================================================
++    // AUTENTICACIÓN (páginas + API JSON)
++    // ==========================================================================
++
++    public function testAuthFlujo(): void
++    {
++        // Rastros de corridas previas (MFA a medias, intentos fallidos) fuera.
++        $this->limpiarLoginAdmin();
++
++        // Sin sesión: el formulario de login renderiza (showLogin).
++        unset($_SESSION['usuario']);
++        $res = $this->despachar('GET', '/login');
++        self::assertSame(200, $res->status());
++        self::assertStringContainsString('<!doctype html', strtolower($res->body()));
++
++        // Con sesión: redirige a la raíz.
++        $this->sesionAdmin();
++        $res = $this->despachar('GET', '/login');
++        self::assertSame(302, $res->status());
++        self::assertSame('/', $res->headers()['Location'] ?? '');
++
++        // POST /login con credenciales inválidas: flash + redirect /login.
++        $res = $this->despachar('POST', '/login', [], ['email' => 'fantasma@cig.test', 'password' => 'WrongPass9']);
++        self::assertSame(302, $res->status());
++        self::assertSame('/login', $res->headers()['Location'] ?? '');
++
++        // POST /login con validación fallida (email malformado).
++        $res = $this->despachar('POST', '/login', [], ['email' => 'no-es-email', 'password' => 'WrongPass9']);
++        self::assertSame(302, $res->status());
++        self::assertSame('/login', $res->headers()['Location'] ?? '');
++
++        // POST /login con credenciales válidas del usuario sembrado.
++        $res = $this->despachar('POST', '/login', [], [
++            'email' => self::EMAIL_ADMIN, 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(302, $res->status());
++        self::assertSame('/', $res->headers()['Location'] ?? '');
++        self::assertSame('ADMIN', (string) ($_SESSION['usuario']['rol'] ?? ''));
++
++        // API JSON: login válido, login inválido (401) y validación (422).
++        $res = $this->despachar('POST', '/api/auth/login', [], [
++            'email' => self::EMAIL_ADMIN, 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(200, $res->status());
++        self::assertSame('ADMIN', (string) $this->data($res)['rol']);
++        $res = $this->despachar('POST', '/api/auth/login', [], [
++            'email' => self::EMAIL_ADMIN, 'password' => 'WrongPass9',
++        ]);
++        self::assertSame(401, $res->status());
++        self::assertArrayHasKey('error', $this->json($res));
++        $res = $this->despachar('POST', '/api/auth/login', [], ['email' => 'mal', 'password' => 'ClaveSegura9']);
++        self::assertSame(422, $res->status());
++
++        // /api/auth/me con y sin sesión.
++        $this->sesionAdmin();
++        $res = $this->despachar('GET', '/api/auth/me');
++        self::assertSame(200, $res->status());
++        self::assertSame('ADMIN', (string) $this->data($res)['rol']);
++        unset($_SESSION['usuario']);
++        $res = $this->despachar('GET', '/api/auth/me');
++        self::assertSame(401, $res->status());
++
++        // Rama MFA de POST /login: con MFA activo y sin código se re-renderiza
++        // el formulario pidiendo el TOTP (200 HTML) en lugar de redirigir.
++        $admin = $this->sesionAdmin();
++        [, $container] = $this->construirApp();
++        $borrar = self::$pdo->prepare('DELETE FROM user_mfa WHERE usuario_id = :id');
++        $borrar->execute(['id' => $admin['id']]);
++        $centinela = self::$pdo->prepare(
++            'INSERT INTO user_mfa (id, usuario_id, secreto_cifrado, activo, creado_en)'
++            . ' VALUES (?, ?, ?, 0, CURRENT_TIMESTAMP)'
++        );
++        $centinela->execute([new_id(), $admin['id'], 'centinela-no-cifrado']);
++        $res = $this->despachar('GET', '/perfil/mfa/setup');
++        self::assertSame(200, $res->status());
++        $codigo = (new Totp($container->make(Config::class)))->code((string) $this->data($res)['secreto']);
++        $res = $this->despachar('POST', '/perfil/mfa/activar', [], ['codigo_totp' => $codigo]);
++        self::assertSame(200, $res->status());
++
++        unset($_SESSION['usuario']);
++        $res = $this->despachar('POST', '/login', [], [
++            'email' => self::EMAIL_ADMIN, 'password' => self::CLAVE_ADMIN,
++        ]);
++        self::assertSame(200, $res->status(), 'Con MFA activo el login pide el código TOTP.');
++        self::assertStringContainsString('<!doctype html', strtolower($res->body()));
++
++        // Limpieza: el ADMIN vuelve a quedar sin MFA para corridas futuras.
++        $borrar->execute(['id' => $admin['id']]);
++    }
++
++    #[RunInSeparateProcess]
++    #[PreserveGlobalState(false)]
++    public function testLogoutPaginaCierraSesion(): void
++    {
++        $this->sesionAdmin();
++        $res = $this->despachar('POST', '/logout');
++        self::assertSame(302, $res->status());
++        self::assertSame('/login', $res->headers()['Location'] ?? '');
++        self::assertEmpty($_SESSION['usuario'] ?? [], 'El logout página limpia al usuario de la sesión.');
++    }
++
++    #[RunInSeparateProcess]
++    #[PreserveGlobalState(false)]
++    public function testLogoutApiDevuelveJson(): void
++    {
++        $this->sesionAdmin();
++        $res = $this->despachar('POST', '/api/auth/logout');
++        self::assertSame(200, $res->status());
++        self::assertTrue($this->data($res)['sesion_cerrada']);
++        self::assertEmpty($_SESSION['usuario'] ?? [], 'El logout JSON limpia al usuario de la sesión.');
++    }
++
++    // ==========================================================================
++    // REQUEST::fromGlobals (superglobales fabricadas y restauradas)
++    // ==========================================================================
++
++    public function testRequestFromGlobals(): void
++    {
++        $servidor = $_SERVER;
++        $get = $_GET;
++        $post = $_POST;
++        $cookie = $_COOKIE;
++
++        try {
++            // GET con query, cabeceras HTTP_*, cookies y normalización de path.
++            $_SERVER = [
++                'REQUEST_URI' => '/foo/bar?x=1&y=dos',
++                'REQUEST_METHOD' => 'GET',
++                'HTTP_X_TEST_HEADER' => 'valor-prueba',
++                'CONTENT_TYPE' => 'text/html',
++                'REMOTE_ADDR' => '10.0.0.9',
++                'HTTP_USER_AGENT' => 'UA-Cobertura',
++            ];
++            $_GET = ['x' => '1', 'y' => 'dos'];
++            $_POST = [];
++            $_COOKIE = ['CIGSESSID' => 'abc'];
++            $req = Request::fromGlobals();
++            self::assertSame('GET', $req->method());
++            self::assertTrue($req->isGet());
++            self::assertSame('/foo/bar', $req->path());
++            self::assertSame('1', (string) $req->queryParam('x'));
++            self::assertSame('valor-prueba', $req->header('X-Test-Header'));
++            self::assertSame('text/html', (string) $req->header('Content-Type'));
++            self::assertSame('10.0.0.9', $req->ip());
++            self::assertSame('UA-Cobertura', $req->userAgent());
++            self::assertSame('abc', $req->cookies()['CIGSESSID'] ?? null);
++            self::assertSame([], $req->body());
++            self::assertStringNotContainsString('/api/', $req->path());
++            self::assertFalse($req->expectsJson());
++
++            // Slash final y REQUEST_URI ausente.
++            $_SERVER = ['REQUEST_URI' => '/foo/bar/', 'REQUEST_METHOD' => 'GET'];
++            $_GET = [];
++            self::assertSame('/foo/bar', Request::fromGlobals()->path());
++            $_SERVER = ['REQUEST_METHOD' => 'GET'];
++            self::assertSame('/', Request::fromGlobals()->path());
++
++            // Override _method del formulario HTML: POST se lee como PUT. En
++            // CLI php://input está vacío, así que parseBody(PUT) devuelve []
++            // (en FPM real parse_str leería el cuerpo crudo del formulario).
++            $_SERVER = [
++                'REQUEST_URI' => '/api/proveedores/abc',
++                'REQUEST_METHOD' => 'POST',
++                'CONTENT_TYPE' => 'application/x-www-form-urlencoded',
++            ];
++            $_POST = ['_method' => 'PUT', 'contacto' => 'Laura'];
++            $_GET = [];
++            $req = Request::fromGlobals();
++            self::assertSame('PUT', $req->method());
++            self::assertSame([], $req->body());
++
++            // Override por cabecera x-http-method-override: POST -> DELETE.
++            $_SERVER = [
++                'REQUEST_URI' => '/api/clientes/abc',
++                'REQUEST_METHOD' => 'POST',
++                'HTTP_X_HTTP_METHOD_OVERRIDE' => 'DELETE',
++            ];
++            $_POST = []; // el _method del formulario tiene precedencia: se limpia.
++            self::assertSame('DELETE', Request::fromGlobals()->method());
++
++            // parseBody JSON con php://input vacío (CLI): cuerpo vacío.
++            $_SERVER = [
++                'REQUEST_URI' => '/api/pedidos',
++                'REQUEST_METHOD' => 'POST',
++                'CONTENT_TYPE' => 'application/json',
++            ];
++            $_POST = [];
++            self::assertSame([], Request::fromGlobals()->body());
++
++            // PUT sin content-type JSON: parse_str sobre php://input vacío.
++            $_SERVER = ['REQUEST_URI' => '/api/clientes/abc', 'REQUEST_METHOD' => 'PUT'];
++            self::assertSame([], Request::fromGlobals()->body());
++
++            // Accessores del constructor: make/has/session/expectsJson.
++            $req = Request::make('GET', '/api/lo-que-sea', ['buscar' => 'x'], [], ['accept' => 'text/html']);
++            self::assertTrue($req->has('buscar'));
++            self::assertSame('x', (string) $req->input('buscar'));
++            self::assertNull($req->header('No-Existe'));
++            self::assertTrue($req->expectsJson(), 'Las rutas /api esperan JSON siempre.');
++            $req = Request::make('GET', '/pagina', [], [], ['accept' => 'application/json']);
++            self::assertTrue($req->expectsJson(), 'accept: application/json activa JSON fuera de /api.');
++            $req = Request::make('GET', '/pagina');
++            self::assertFalse($req->expectsJson());
++            $_SESSION['prueba_from_globals'] = 'si';
++            self::assertSame('si', Request::make('GET', '/x')->session()['prueba_from_globals'] ?? null);
++        } finally {
++            $_SERVER = $servidor;
++            $_GET = $get;
++            $_POST = $post;
++            $_COOKIE = $cookie;
++        }
++    }
++}
+diff --git a/tests/Integration/Security/RetestPentestTest.php b/tests/Integration/Security/RetestPentestTest.php
+new file mode 100644
+index 0000000..94fd46b
+--- /dev/null
++++ b/tests/Integration/Security/RetestPentestTest.php
+@@ -0,0 +1,302 @@
++<?php
++/**
++ * CIG RESTAURANT - Sistema de Gestión Integral
++ * Copyright (c) 2026-Emmanuel Caballero De La Rosa. Todos los derechos reservados.
++ * Ubicación: Tijuana, Baja California, México.
++ * Contacto: caballeroemanuel966@gmail.com | emmanuel@emmanuel-mx.com
++ * ADVERTENCIA LEGAL DE PROPIEDAD EXCLUSIVA: El uso de la denominación "CIG" o cualquier
++ * mención a esta organización no figura en una cesión directa de derechos. Emmanuel
++ * Caballero De La Rosa es el único y absoluto propietario de todos los derechos de autor,
++ * propiedad intelectual y activos derivados de este sistema. Cualquier transferencia solo
++ * es posible mediante procesos legales aplicables. El uso, copia, modificación o
++ * distribución no autorizada está estrictamente prohibida.
++ * @version 0.1.0
++ * @creation date 2026-12-31
++ * @latest edition 2026-12-31
++ */
++
++declare(strict_types=1);
++
++namespace Cig\Tests\Integration\Security;
++
++use Cig\Core\Config;
++use Cig\Core\Container;
++use Cig\Core\Database\DatabaseInterface;
++use Cig\Core\Database\QueryBuilder;
++use Cig\Core\Request;
++use Cig\Core\Response;
++use Cig\Modules\Caja\CajaRepository;
++use Cig\Modules\Caja\CajaService;
++use Cig\Modules\Instalador\SqlRunner;
++use Cig\Modules\Ventas\VentasRepository;
++use Cig\Security\AuditLogger;
++use Cig\Security\PasswordHasher;
++use Cig\Security\SessionManager;
++use Cig\Tests\Support\DbHelper;
++use PDO;
++use PHPUnit\Framework\TestCase;
++
++use function Cig\Core\asset_url;
++use function Cig\Core\base_url;
++
++/**
++ * Re-tests de seguridad del engagement TASK-PENTEST-001-30-12-2026.
++ *
++ * Cada prueba aqui es la version automatizada de una PoC del informe:
++ * si falla, la remediacion correspondiente se ha roto.
++ *
++ *  - base_url() debe devolver SIEMPRE rutas relativas a la raiz (bug
++ *    '/localhost/...' erradicado; antes: 'localhost/ventas').
++ *  - INVITADO_AUDITORIA recibe 403 en toda escritura, incluido el cierre
++ *    de caja (criterio de aceptacion de la orden de trabajo).
++ *  - Un segundo cierre de caja sobre una sesion cerrada se rechaza con
++ *    ConflictException (guarda del UPDATE; antes sobrescribia el cierre).
++ *  - Response::download sana el nombre de archivo (CRLF, comillas, barras).
++ */
++final class RetestPentestTest extends TestCase
++{
++    /** @var mixed Copia de $GLOBALS['__cig_config'] para restaurar en tearDown. */
++    private mixed $configGlobalPrevia = null;
++
++    protected function setUp(): void
++    {
++        $this->configGlobalPrevia = $GLOBALS['__cig_config'] ?? null;
++    }
++
++    protected function tearDown(): void
++    {
++        if ($this->configGlobalPrevia === null) {
++            unset($GLOBALS['__cig_config']);
++        } else {
++            $GLOBALS['__cig_config'] = $this->configGlobalPrevia;
++        }
++        $_SESSION = [];
++    }
++
++    /**
++     * PoC-01 automatizada: base_url() ignora app.url y devuelve rutas con
++     * '/' inicial aunque la configuracion contenga un hostname suelto.
++     */
++    public function testBaseUrlSiempreDevuelveRutaRelativaALaRaiz(): void
++    {
++        $GLOBALS['__cig_config'] = Config::fromArray(['app' => ['url' => 'localhost']]);
++        self::assertSame('/ventas', base_url('/ventas'));
++        self::assertSame('/ventas', base_url('ventas'));
++        self::assertSame('/api/caja/actual', base_url('/api/caja/actual'));
++        self::assertSame('/', base_url('/'));
++        self::assertSame('/', base_url());
++        // asset_url hereda la correccion (antes: 'localhost/assets/...').
++        self::assertSame('/assets/js/app.js', substr(asset_url('js/app.js'), 0, strlen('/assets/js/app.js')));
++        // Con app.url VACIA (contrato nuevo) el comportamiento es identico.
++        $GLOBALS['__cig_config'] = Config::fromArray(['app' => ['url' => '']]);
++        self::assertSame('/ventas', base_url('/ventas'));
++        // Con app.url COMPLETA (contrato nuevo) tambien: nunca se enruta con ella.
++        $GLOBALS['__cig_config'] = Config::fromArray(['app' => ['url' => 'https://cig.midominio.com']]);
++        self::assertSame('/ventas', base_url('/ventas'));
++    }
++
++    /**
++     * Criterio de aceptacion de la orden de trabajo: un INVITADO_AUDITORIA
++     * recibe 403 en /api/caja/cierre (y en el resto de escrituras de caja).
++     */
++    public function testInvitadoAuditoriaRecibe403EnEscriturasDeCaja(): void
++    {
++        [$router, $container] = $this->construirApp();
++        $_SESSION['usuario'] = [
++            'id' => 'aaaa00000000000000000003',
++            'email' => 'invitado@cig.test',
++            'nombre_completo' => 'Invitado',
++            'rol' => 'INVITADO_AUDITORIA',
++            'empleado_id' => null,
++            'tema' => 'theme-light',
++        ];
++        $escrituras = [
++            Request::make('POST', '/api/caja/apertura', [], [
++                'apertura_mxn' => '100.00', 'apertura_usd' => '0.00', 'tipo_cambio_dia' => '17.00',
++            ]),
++            Request::make('POST', '/api/caja/gastos', [], [
++                'descripcion' => 'x', 'monto' => '1.00', 'moneda' => 'MXN',
++            ]),
++            Request::make('POST', '/api/caja/cierre', [], [
++                'efectivo_real_mxn' => '100.00', 'efectivo_real_usd' => '0.00',
++            ]),
++        ];
++        foreach ($escrituras as $peticion) {
++            $respuesta = $router->dispatch($peticion, $container);
++            self::assertSame(
++                403,
++                $respuesta->status(),
++                'El invitado de auditoria debe recibir 403 en ' . $peticion->method() . ' ' . $peticion->path()
++            );
++            self::assertStringContainsString('solo lectura', $respuesta->body());
++        }
++    }
++
++    /**
++     * PoC-03 automatizada: un segundo cierre sobre la sesion ya cerrada se
++     * rechaza con ConflictException y el registro congelado queda intacto.
++     */
++    public function testSegundoCierreDeCajaRechazadoSinCorromperElRegistro(): void
++    {
++        $config = DbHelper::config();
++        $db = \Cig\Tests\Support\NegocioDb::crear();
++        $audit = new AuditLogger($db, $config, new SessionManager($config));
++        $qb = new QueryBuilder('sqlite');
++        $repo = new CajaRepository($db, $qb, new VentasRepository($db, $qb));
++        $service = new CajaService($db, $repo, new PasswordHasher($config), $config, $audit);
++
++        $cajero = DbHelper::seedUsuario($db, $config, ['rol' => 'CAJERO', 'email' => 'cajero-retest@cig.test']);
++        $cierre = $service->apertura('100.00', '10.00', '17.00', (string) $cajero['id']);
++        $service->cierre('100.00', '10.00', null, null, (string) $cajero['id']);
++        $congelado = $repo->find((string) $cierre['id']);
++        self::assertNotNull($congelado['fecha_cierre'], 'El primer cierre congela fecha_cierre.');
++
++        try {
++            $repo->cerrarCierre((string) $cierre['id'], ['efectivo_real_mxn' => '999.99']);
++            self::fail('El segundo cierre debe rechazarse con ConflictException.');
++        } catch (\Cig\Core\ConflictException $e) {
++            self::assertStringContainsString('ya fue cerrada', $e->getMessage());
++        }
++
++        $trasIntento = $repo->find((string) $cierre['id']);
++        self::assertSame($congelado['fecha_cierre'], $trasIntento['fecha_cierre'], 'fecha_cierre intacta');
++        self::assertSame('100.00', $trasIntento['efectivo_real_mxn'], 'efectivo_real_mxn intacto');
++    }
++
++    /**
++     * H-10 (hallazgo de la doble pasada): el binding central de QueryBuilder
++     * debe inyectar DatabaseInterface. Sin ella, advisoryLock() lanza
++     * RuntimeException en MySQL/PostgreSQL y los candados de folios de venta
++     * y de caja quedan inoperativos en produccion (las pruebas en SQLite no
++     * lo detectan porque el candado es no-op en ese driver).
++     */
++    public function testBindingDeQueryBuilderInyectaDatabaseInterface(): void
++    {
++        $baseDir = dirname(__DIR__, 3);
++        $config = DbHelper::config();
++        $container = new Container();
++        $container->instance(Config::class, $config);
++        $container->instance(DatabaseInterface::class, DbHelper::crear());
++        $container->register(require $baseDir . '/app/bindings.php');
++
++        $qb = $container->make(\Cig\Core\Database\QueryBuilder::class);
++        $reflexion = new \ReflectionClass(\Cig\Core\Database\QueryBuilder::class);
++        $propiedad = $reflexion->getProperty('db');
++        $propiedad->setAccessible(true);
++        self::assertNotNull(
++            $propiedad->getValue($qb),
++            'El binding central debe inyectar DatabaseInterface en QueryBuilder para que advisoryLock() opere en MySQL/PostgreSQL.'
++        );
++    }
++
++    /**
++     * H-11 (hallazgo de la doble pasada): el front controller debe importar
++     * Cig\Core\HttpException (la clase real) y no Cig\Core\Exceptions\HttpException
++     * (espacio inexistente). Con el import roto, el catch (HttpException) nunca
++     * coincide y toda excepcion manejable (401/403/404/409/422/429) sale como
++     * 500 generico. Guarda estatica + verificacion de clase resuelta.
++     */
++    public function testFrontControllerImportaLaExcepcionCorrecta(): void
++    {
++        $codigo = (string) file_get_contents(dirname(__DIR__, 3) . '/public/index.php');
++        self::assertStringNotContainsString(
++            'use Cig\\Core\\Exceptions\\HttpException;',
++            $codigo,
++            'El import debe apuntar a la clase real Cig\Core\HttpException.'
++        );
++        self::assertStringContainsString('use Cig\\Core\\HttpException;', $codigo);
++        // La clase importada debe existir y ser la que lanza el Router.
++        self::assertTrue(class_exists(\Cig\Core\HttpException::class));
++        self::assertInstanceOf(\Cig\Core\HttpException::class, new \Cig\Core\NotFoundException('x'));
++    }
++
++    /**
++     * Endurecimiento Response::download: caracteres de control, comillas y
++     * barras nunca llegan a Content-Disposition.
++     */
++    public function testDescargaSanitizaNombreDeArchivo(): void
++    {
++        $respuesta = Response::download('contenido', "venta\r\nSet-Cookie: x=1\"; inyecta.php", 'text/csv');
++        $cabeceras = $respuesta->headers();
++        // Propiedades de seguridad: ni CRLF (inyeccion de cabeceras) ni comillas
++        // DENTRO del nombre citado (escape de la cita). El resto del texto
++        // hostil queda atrapado DENTRO del nombre citado, donde es inofensivo.
++        self::assertStringNotContainsString("\r", $cabeceras['Content-Disposition']);
++        self::assertStringNotContainsString("\n", $cabeceras['Content-Disposition']);
++        self::assertMatchesRegularExpression(
++            '~^attachment; filename="[^"]*"$~',
++            $cabeceras['Content-Disposition']
++        );
++    }
++
++    /**
++     * Aplicacion completa real (14 migraciones + semilla) con contenedor y
++     * rutas de todos los modulos, sobre SQLite en memoria.
++     *
++     * @return array{0: \Cig\Core\Router, 1: Container}
++     */
++    private function construirApp(): array
++    {
++        static $cache = null;
++        if ($cache !== null) {
++            // Copia nueva del contenedor por prueba; la BD migrada se comparte.
++            [$router, $db, $pdo] = $cache;
++            $container = new Container();
++            $this->registrar($container, $db);
++            $container->instance(DatabaseInterface::class, $db);
++            $router = $this->rutas($container);
++            return [$router, $container];
++        }
++
++        $baseDir = dirname(__DIR__, 3);
++        $pdo = new PDO('sqlite::memory:');
++        $pdo->setAttribute(PDO::ATTR_ERRMODE, PDO::ERRMODE_EXCEPTION);
++        $pdo->exec('PRAGMA foreign_keys = ON');
++        $runner = new SqlRunner();
++        foreach (glob($baseDir . '/database/migrations/*.sql') ?: [] as $sql) {
++            $runner->ejecutarArchivo($pdo, $sql);
++        }
++        foreach (glob($baseDir . '/database/seeds/*.sql') ?: [] as $sql) {
++            $runner->ejecutarArchivo($pdo, $sql);
++        }
++        $db = new \Cig\Core\Database\DatabaseSQLite(['database' => ':memory:']);
++        $reflexion = new \ReflectionClass(\Cig\Core\Database\DatabaseSQLite::class);
++        $prop = $reflexion->getProperty('pdo');
++        $prop->setAccessible(true);
++        $prop->setValue($db, $pdo);
++
++        $container = new Container();
++        $this->registrar($container, $db);
++        $container->instance(DatabaseInterface::class, $db);
++        $router = $this->rutas($container);
++        $cache = [$router, $db, $pdo];
++        return [$router, $container];
++    }
++
++    private function registrar(Container $container, DatabaseInterface $db): void
++    {
++        $baseDir = dirname(__DIR__, 3);
++        $config = Config::fromArray([
++            'app' => (array) require $baseDir . '/config/app.php',
++            'database' => ['driver' => 'sqlite', 'database' => ':memory:'],
++            'security' => (array) require $baseDir . '/config/security.php',
++            'themes' => (array) require $baseDir . '/config/themes.php',
++        ]);
++        $container->instance(Config::class, $config);
++        $container->register(require $baseDir . '/app/bindings.php');
++        foreach (glob($baseDir . '/app/Modules/*/bindings.php') ?: [] as $bindingsFile) {
++            $container->register(require $bindingsFile);
++        }
++    }
++
++    private function rutas(Container $container): \Cig\Core\Router
++    {
++        $baseDir = dirname(__DIR__, 3);
++        $router = new \Cig\Core\Router();
++        $router->use(\Cig\Middleware\ReadOnlyMiddleware::class);
++        foreach (glob($baseDir . '/app/Modules/*/routes.php') ?: [] as $routesFile) {
++            (require $routesFile)($router);
++        }
++        return $router;
++    }
++}
+diff --git a/tests/Unit/Modules/Configuracion/ConfiguracionControllerTest.php b/tests/Unit/Modules/Configuracion/ConfiguracionControllerTest.php
+index 57a544e..0e69078 100644
+--- a/tests/Unit/Modules/Configuracion/ConfiguracionControllerTest.php
++++ b/tests/Unit/Modules/Configuracion/ConfiguracionControllerTest.php
+@@ -12,7 +12,7 @@
+  * distribución no autorizada está estrictamente prohibida.
+  * @version 0.1.0
+  * @creation date 2026-12-30
+- * @latest edition 2026-12-30
++ * @latest edition 2026-12-31
+  */
+ 
+ declare(strict_types=1);
+@@ -119,8 +119,10 @@ final class ConfiguracionControllerTest extends TestCase
+ 
+     public function testPutConClavesValidasPersisteEnArchivoTemporal(): void
+     {
++        // Correccion TASK-PENTEST-001: la URL del sistema debe ser completa
++        // con esquema; el hostname suelto ya no es un valor aceptable.
+         $respuesta = $this->controller->update($this->put([
+-            'url' => 'cig.midominio.com',
++            'url' => 'https://cig.midominio.com',
+             'moneda' => 'USD',
+             'iva.tasa' => '8.00',
+             'por_pagina' => 50,
+@@ -129,7 +131,7 @@ final class ConfiguracionControllerTest extends TestCase
+         self::assertSame(200, $respuesta->status());
+ 
+         $general = $this->decodificar($respuesta)['data']['general'];
+-        self::assertSame('cig.midominio.com', $general['url']);
++        self::assertSame('https://cig.midominio.com', $general['url']);
+         self::assertSame('USD', $general['moneda']);
+         self::assertSame('8.00', $general['iva']['tasa']);
+         self::assertSame(50, $general['por_pagina']);
+@@ -186,13 +188,15 @@ final class ConfiguracionControllerTest extends TestCase
+ 
+     public function testPutValidacionesDeRango(): void
+     {
+-        // moneda invalida, por_pagina fuera de rango, iva.tasa > 100, url con esquema.
++        // moneda invalida, por_pagina fuera de rango, iva.tasa > 100 y, desde
++        // la correccion TASK-PENTEST-001, hostname suelto en la URL (antes el
++        // valor con esquema era el rechazado: codificaba el bug de /localhost).
+         try {
+             $this->controller->update($this->put([
+                 'moneda' => 'EUR',
+                 'por_pagina' => 200,
+                 'iva.tasa' => '150.00',
+-                'url' => 'https://esquema.com',
++                'url' => 'esquema.com',
+             ]), []);
+             self::fail('Valores invalidos deben dar 422.');
+         } catch (ValidationException $e) {
+@@ -200,10 +204,51 @@ final class ConfiguracionControllerTest extends TestCase
+             self::assertArrayHasKey('moneda', $errores);
+             self::assertArrayHasKey('por_pagina', $errores);
+             self::assertArrayHasKey('iva.tasa', $errores);
+-            self::assertArrayHasKey('url', $errores, 'la URL no admite esquema');
++            self::assertArrayHasKey('url', $errores, 'la URL no admite hostname suelto');
+         }
+     }
+ 
++    /**
++     * Regresion de seguridad TASK-PENTEST-001-30-12-2026: la URL del sistema
++     * solo acepta '' (vacia) o una URL COMPLETA con esquema http/https.
++     * El hostname suelto ('localhost', 'cig.midominio.com') que producia las
++     * rutas rotas '/localhost/...' debe rechazarse con 422.
++     */
++    public function testPutUrlSoloCompletaOVacia(): void
++    {
++        // Hostname suelto: rechazado.
++        try {
++            $this->controller->update($this->put(['url' => 'localhost']), []);
++            self::fail('Hostname suelto debe rechazarse.');
++        } catch (ValidationException $e) {
++            self::assertArrayHasKey('url', $e->errors());
++        }
++        try {
++            $this->controller->update($this->put(['url' => 'cig.midominio.com:8443']), []);
++            self::fail('Hostname suelto con puerto debe rechazarse.');
++        } catch (ValidationException $e) {
++            self::assertArrayHasKey('url', $e->errors());
++        }
++        // Esquema no http/https: rechazado.
++        try {
++            $this->controller->update($this->put(['url' => 'ftp://cig.midominio.com']), []);
++            self::fail('Esquema ftp debe rechazarse.');
++        } catch (ValidationException $e) {
++            self::assertArrayHasKey('url', $e->errors());
++        }
++        // URL completa: aceptada.
++        $respuesta = $this->controller->update($this->put(['url' => 'https://cig.midominio.com']), []);
++        self::assertSame(200, $respuesta->status());
++        self::assertSame(
++            'https://cig.midominio.com',
++            $this->decodificar($respuesta)['data']['general']['url']
++        );
++        // Vacia: aceptada (la base_url nunca depende de app.url).
++        $respuesta = $this->controller->update($this->put(['url' => '']), []);
++        self::assertSame(200, $respuesta->status());
++        self::assertSame('', $this->decodificar($respuesta)['data']['general']['url']);
++    }
++
+     public function testMfaGetYPut(): void
+     {
+         $get = $this->controller->mfaIndex(Request::make('GET', '/api/configuracion/mfa'), []);

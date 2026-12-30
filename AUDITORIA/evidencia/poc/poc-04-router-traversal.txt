@@ -1,0 +1,16 @@
+PoC-04: path traversal en public/router.php (CWE-22, servidor embebido php -S)
+Peticion: GET /../composer.json (curl --path-as-is) contra el servidor embebido
+
+===== ANTES (baseline) =====
+HTTP 302, 0 bytes descargados (sin contenido del archivo)
+
+===== DESPUES (remediado, contencion realpath) =====
+HTTP 302, 0 bytes descargados (sin contenido del archivo)
+
+Verificacion con sonda independiente: el router ANTES recibia REQUEST_URI '/../composer.json'
+en crudo, calculaba public/../composer.json y devolvia return false; el archivo NO se sirvio
+porque el servidor embebido de PHP 7.4+ bloquea por si mismo las rutas que escapan del
+docroot (respuesta 302). CONCLUSION HONESTA: el defecto de concatenacion sin contencion en
+router.php era LATENTE (CWE-22 estructural, no explotable via php -S). La correccion con
+realpath elimina el defecto de raiz y protege cualquier combinacion futura de servidor/ruta
+que reutilice el patron de despacho.

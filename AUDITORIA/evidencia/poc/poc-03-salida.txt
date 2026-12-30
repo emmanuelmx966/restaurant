@@ -1,0 +1,13 @@
+PoC-03: doble cierre de caja (CWE-367, resultado observable de la carrera)
+
+===== ANTES (baseline) =====
+Apertura creada: id=63ced86cb2a05c2ed84eee66
+Primer cierre congelado: fecha_cierre=2026-12-30 16:42:55 efectivo_real_mxn=100.00
+RESULTADO: segundo cierre PERMITIDO -> registro congelado SOBRESCRITO
+fecha_cierre alterada=2026-12-30 16:42:55 efectivo_real_mxn alterado=999.99
+
+===== DESPUES (remediado) =====
+Apertura creada: id=c2727c8f3aea4a2b8be0e05b
+Primer cierre congelado: fecha_cierre=2026-12-30 16:42:55 efectivo_real_mxn=100.00
+RESULTADO: segundo cierre RECHAZADO -> Cig\Core\ConflictException: La sesión de caja ya fue cerrada por otra petición.
+El registro congelado permanece intacto: fecha_cierre=2026-12-30 16:42:55 efectivo_real_mxn=100.00

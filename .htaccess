@@ -10,7 +10,7 @@
 # distribución no autorizada está estrictamente prohibida.
 # @version 0.1.0
 # @creation date 2026-12-30
-# @latest edition 2026-12-30
+# @latest edition 2026-12-31
 
 # Raiz del proyecto: todo el trafico publico se sirve desde public/.
 <IfModule mod_rewrite.c>
@@ -19,12 +19,17 @@
     RewriteRule ^(.*)$ public/$1 [L]
 </IfModule>
 
-# Bloqueo absoluto de directorios sensibles si el docroot apuntara aquí por error.
-<DirectoryMatch "^(app|config|database|views|tests|docs|bootstrap)$">
-    Require all denied
-</DirectoryMatch>
+# Bloqueo absoluto de directorios sensibles si el docroot apuntara aqui por
+# error. Correccion TASK-PENTEST-001-30-12-2026: DirectoryMatch es invalido en
+# contexto .htaccess (Apache responde 500 para TODAS las peticiones); se
+# bloquea con reglas de reescritura, validas en este contexto, y se agregan
+# vendor/, coverage/ y download/ a la lista.
+<IfModule mod_rewrite.c>
+    RewriteEngine On
+    RewriteRule ^(app|bootstrap|config|database|docs|tests|views|vendor|coverage|download)(/|$|\.php$) - [F]
+</IfModule>
 
-# Prohibir lectura de archivos de configuración y entornos.
-<FilesMatch "^(\.env|composer\.(json|lock)|phpunit\.xml)$">
+# Prohibir lectura de archivos de configuración, entornos y registros.
+<FilesMatch "^(\.env.*|composer\.(json|lock|phar)|phpunit\.xml|install\.log|.*\.sql)$">
     Require all denied
 </FilesMatch>

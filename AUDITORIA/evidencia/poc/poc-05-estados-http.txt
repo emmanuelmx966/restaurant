@@ -1,0 +1,14 @@
+PoC-05: estados HTTP de la API degradados a 500 por import inexistente (H-11)
+Metodo: copias temporales con installed=true; GET /api/ruta-inexistente (debe ser 404)
+
+===== ANTES (baseline) =====
+HTTP 500
+{"error":"Error interno del servidor.","status":500}
+
+===== DESPUES (remediado) =====
+HTTP 404
+{"error":"Ruta no encontrada: /api/ruta-inexistente","status":404}
+
+===== DESPUES: excepcion de validacion (401 de middleware funciona igual) =====
+GET /api/auth/me sin sesion -> HTTP 401
+{"error":"No autenticado."}

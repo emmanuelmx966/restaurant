@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -25,6 +25,7 @@ use Cig\Core\Database\DatabaseInterface;
 use Cig\Core\Database\QueryBuilder;
 use Cig\Core\Money;
 use Cig\Modules\Ventas\VentasRepository;
+use Closure;
 use function Cig\Core\new_id;
 use function Cig\Core\now_utc;
 
@@ -38,6 +39,14 @@ use function Cig\Core\now_utc;
  */
 final class CajaRepository extends BaseRepository
 {
+    /**
+     * Candado asesor de la caja (correccion TASK-PENTEST-001-30-12-2026):
+     * serializa apertura, cierre, registro de ventas y anulaciones entre
+     * peticiones concurrentes. Espacio 910xxx reservado a folios/candados
+     * del sistema (VENTAS usa 910010).
+     */
+    public const LOCK_CAJA = 910020;
+
     /** cierres_caja usa fecha_apertura/fecha_cierre, no creado_en/actualizado_en. */
     protected bool $conTimestamps = false;
 
@@ -47,6 +56,50 @@ final class CajaRepository extends BaseRepository
         private readonly VentasRepository $ventas
     ) {
         parent::__construct($db, $qb, 'cierres_caja');
+    }
+
+    /**
+     * Toma el candado asesor de la caja. Requiere transaccion activa del
+     * llamador (pg_advisory_xact_lock se libera en el commit/rollback; el
+     * GET_LOCK de MySQL vive hasta el cierre de la conexion al final de la
+     * peticion). SQLite es no-op (pruebas de un solo proceso).
+     */
+    public function tomarCandado(): void
+    {
+        $this->qb->advisoryLock(self::LOCK_CAJA);
+    }
+
+    /**
+     * Ejecuta $fn dentro de una transaccion propia con el candado de caja
+     * tomado. Es el punto de serializacion de apertura y cierre.
+     *
+     * @template T
+     * @param Closure(): T $fn
+     * @return T
+     */
+    public function conCandado(Closure $fn): mixed
+    {
+        return $this->db->transactional(function () use ($fn): mixed {
+            $this->qb->advisoryLock(self::LOCK_CAJA);
+            return $fn();
+        });
+    }
+
+    /**
+     * Apertura serializada: candado + re-verificacion DENTRO de la transaccion.
+     * Dos aperturas simultaneas ya no pueden crear dos sesiones activas
+     * (la comprobacion previa fuera de transaccion tenia una ventana TOCTOU).
+     *
+     * @param array<string, mixed> $datos INSERT INTO cierres_caja
+     */
+    public function abrirConCandado(array $datos): string
+    {
+        return $this->conCandado(function () use ($datos): string {
+            if ($this->sesionActiva() !== null) {
+                throw new ConflictException('Ya existe una caja abierta.');
+            }
+            return $this->insertarCierre($datos);
+        });
     }
 
     /**
@@ -77,12 +130,24 @@ final class CajaRepository extends BaseRepository
     /**
      * Congela el cierre: totales finales + fecha_cierre = now UTC.
      *
+     * Correccion TASK-PENTEST-001-30-12-2026: el UPDATE exige que la sesion
+     * SIGA abierta (fecha_cierre IS NULL) y verifica las filas afectadas; si
+     * otra peticion cerro primero, lanza ConflictException en lugar de
+     * sobrescribir silenciosamente el cierre ya congelado.
+     *
      * @param array<string, mixed> $totales columnas finales del cierre
      */
     public function cerrarCierre(string $id, array $totales): void
     {
         $totales['fecha_cierre'] = now_utc();
-        $this->update($id, $totales);
+        [$sql, $params] = $this->qb->update(
+            $this->table,
+            $totales,
+            ['id' => $id, 'fecha_cierre IS' => null]
+        );
+        if ($this->db->execute($sql, $params) !== 1) {
+            throw new ConflictException('La sesión de caja ya fue cerrada por otra petición.');
+        }
     }
 
     /**

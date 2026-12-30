@@ -12,7 +12,7 @@
  * autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -56,6 +56,36 @@ session_set_cookie_params([
     'secure' => $https,
 ]);
 session_start();
+
+/*
+ * CSRF del instalador (correccion TASK-PENTEST-001-30-12-2026): toda accion
+ * POST exige el token de sesion en el campo _token, verificado con
+ * hash_equals. Evita que un tercero complete la instalacion (crear el
+ * usuario ADMIN, guardar configuracion) montando una peticion cruzada contra
+ * la sesion de quien instala.
+ */
+if (!is_string($_SESSION['instalador_csrf'] ?? null) || $_SESSION['instalador_csrf'] === '') {
+    $_SESSION['instalador_csrf'] = bin2hex(random_bytes(32));
+}
+
+/** Token CSRF de la sesion del instalador. */
+function instalador_token(): string
+{
+    return (string) ($_SESSION['instalador_csrf'] ?? '');
+}
+
+/** Campo oculto con el token CSRF para los formularios del asistente. */
+function instalador_campo_csrf(): string
+{
+    return '<input type="hidden" name="_token" value="' . h(instalador_token()) . '">';
+}
+
+/** true si la peticion POST trae el token CSRF valido de la sesion. */
+function instalador_csrf_valido(): bool
+{
+    $presentado = (string) ($_POST['_token'] ?? '');
+    return $presentado !== '' && hash_equals(instalador_token(), $presentado);
+}
 
 /**
  * Registro del instalador en la raíz del proyecto con marca de tiempo.
@@ -539,7 +569,7 @@ function render_paso_1(array $errores = [], ?array $mensaje = null, ?array $dato
     if (!empty($_SESSION['db_ok'])) {
         $contenido .= bloque_exito('La conexión quedó guardada. Puede reenviar el formulario para cambiarla.');
     }
-    $contenido .= '<form method="post" action="index.php">';
+    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
     $contenido .= '<div class="fila">'
         . campo_select('driver', 'Motor de base de datos', ['mysql' => 'MySQL 8.0 o superior', 'pgsql' => 'PostgreSQL 14 o superior'], $valores['driver'])
         . campo_texto('puerto', 'Puerto', $valores['puerto'], 'text', 'MySQL suele usar 3306 y PostgreSQL 5432.')
@@ -600,7 +630,7 @@ function render_paso_2(array $errores = [], ?array $resultados = null): string
             $contenido .= bloque_error('No se pudo consultar el estado actual de las migraciones. Verifique que la base de datos siga disponible.');
         }
     }
-    $contenido .= '<form method="post" action="index.php"><div class="acciones">'
+    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf() . '<div class="acciones">'
         . '<button type="submit" name="accion" value="run_migrations" class="btn-primario">Ejecutar migraciones y datos iniciales</button>'
         . '</div></form>';
     return $contenido . navegacion_paso(2);
@@ -618,13 +648,13 @@ function render_paso_3(array $errores = [], ?array $datos = null): string
     if (!empty($_SESSION['app_ok'])) {
         $contenido .= bloque_exito('La configuración del sistema quedó guardada.');
     }
-    $contenido .= '<form method="post" action="index.php">';
+    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
     $contenido .= campo_texto(
         'url_sistema',
         'URL del sistema',
         $url,
         'text',
-        'Dominio, IP o localhost, con puerto opcional. Ejemplos: cig.ejemplo.com, 192.168.1.10, localhost, cig.ejemplo.com:8443. No incluya http:// ni rutas.',
+        'URL completa con esquema http o https y puerto opcional. Ejemplos: http://localhost, http://192.168.1.10:8080, https://cig.ejemplo.com. No incluya rutas.',
         'url'
     );
     $opcionesTz = [];
@@ -649,7 +679,7 @@ function render_paso_4(array $errores = [], ?array $datos = null, bool $completa
         $contenido .= bloque_exito('El usuario administrador quedó creado: ' . (string) ($_SESSION['admin_email'] ?? ''));
     }
     $contenido .= '<p>Se creará el empleado administrador (código EMP-0001) y su cuenta de usuario con rol ADMIN. La cuenta queda activa y vinculada al puesto y departamento sembrados.</p>';
-    $contenido .= '<form method="post" action="index.php">';
+    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf();
     $contenido .= '<div class="fila">'
         . campo_texto('nombre', 'Nombre (nombres)', (string) ($datos['nombre'] ?? ''), 'text', '', 'given-name')
         . campo_texto('apellido_paterno', 'Apellido paterno', (string) ($datos['apellido_paterno'] ?? ''), 'text', '', 'family-name')
@@ -678,7 +708,7 @@ function render_paso_5(): string
         . '<dt>Administrador</dt><dd>' . h((string) ($_SESSION['admin_email'] ?? '')) . '</dd>'
         . '</dl>';
     $contenido .= '<p>Al finalizar se marca el sistema como instalado, se crea el archivo <code>install.lock</code> y la carpeta del instalador se renombra a <code>install_disabled</code> para deshabilitarla.</p>';
-    $contenido .= '<form method="post" action="index.php"><div class="acciones">'
+    $contenido .= '<form method="post" action="index.php">' . instalador_campo_csrf() . '<div class="acciones">'
         . '<button type="submit" name="accion" value="finish" class="btn-primario">Finalizar instalación</button>'
         . '</div></form>';
     return $contenido . navegacion_paso(5);
@@ -852,35 +882,46 @@ function accion_run_migrations(): string
     return render_paso_2([], $resultados);
 }
 
-/** Normaliza la URL escrita por el usuario: sin esquema, sin ruta y sin barra final. */
+/**
+ * Normaliza la URL escrita por el usuario: recorta espacios y la barra final.
+ * CONSERVA el esquema (http:// o https://): desde la correccion
+ * TASK-PENTEST-001 la URL del sistema se guarda COMPLETA (o vacia), nunca
+ * como hostname suelto.
+ */
 function normalizar_url(string $url): string
 {
     $url = trim($url);
-    $url = (string) preg_replace('~^[a-z][a-z0-9+.-]*://~i', '', $url);
-    $barra = strpos($url, '/');
-    if ($barra !== false) {
-        $url = substr($url, 0, $barra);
+    if ($url === '') {
+        return '';
     }
     return rtrim($url, '/');
 }
 
 /**
- * Valida la URL del sistema.
- * Patrón documentado: localhost | dominio de una o más etiquetas separadas por
- * punto | IPv4 | etiqueta simple de intranet, con puerto opcional (:1-65535).
+ * Valida la URL del sistema (correccion TASK-PENTEST-001-30-12-2026):
+ * DEBE ser una URL completa con esquema http o https, host valido y puerto
+ * opcional, SIN ruta, consulta ni credenciales. Un hostname suelto
+ * ('localhost', 'cig.midominio.com') se RECHAZA: era el valor que producia
+ * rutas internas rotas ('/localhost/...') al concatenarse con las rutas del
+ * sistema.
  */
 function url_valida(string $url): bool
 {
-    if (preg_match('~^(localhost|[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)+|\d{1,3}(?:\.\d{1,3}){3})(:\d{1,5})?$~i', $url) !== 1
-        && preg_match('~^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(:\d{1,5})?$~i', $url) !== 1
-    ) {
+    if ($url === '') {
         return false;
     }
-    $host = (string) preg_replace('~:\d{1,5}$~', '', $url);
+    if (preg_match('~^https?://[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*(?::\d{1,5})?$~i', $url) !== 1) {
+        return false;
+    }
+    $partes = parse_url($url);
+    $host = (string) ($partes['host'] ?? '');
     if (preg_match('~^\d{1,3}(\.\d{1,3}){3}$~', $host) === 1 && filter_var($host, FILTER_VALIDATE_IP) === false) {
         return false;
     }
-    if (preg_match('~:(\d{1,5})$~', $url, $puerto) === 1 && (int) $puerto[1] > 65535) {
+    if (isset($partes['port']) && ((int) $partes['port'] < 1 || (int) $partes['port'] > 65535)) {
+        return false;
+    }
+    if (isset($partes['user']) || isset($partes['query']) || isset($partes['fragment'])) {
         return false;
     }
     return true;
@@ -939,7 +980,7 @@ function accion_save_app(): string
     $moneda = strtoupper(trim((string) ($_POST['moneda'] ?? 'MXN')));
     $errores = [];
     if ($url === '' || !url_valida($url)) {
-        $errores[] = 'La URL del sistema no es válida. Ejemplos válidos: cig.ejemplo.com, 192.168.1.10, localhost, cig.ejemplo.com:8443.';
+        $errores[] = 'La URL del sistema no es válida. Debe ser una URL completa con http:// o https://, por ejemplo http://localhost o https://cig.ejemplo.com.';
     }
     if (!in_array($zona, timezone_identifiers_list(), true)) {
         $errores[] = 'Seleccione una zona horaria válida.';
@@ -1148,8 +1189,10 @@ function accion_create_admin(): string
             throw $e;
         }
     } catch (PDOException $e) {
+        // Correccion TASK-PENTEST-001: el detalle del PDOException (esquema,
+        // SQL, nombre del host) nunca se muestra en pantalla; queda en install.log.
         instalar_log('Error al crear el administrador: ' . $e->getMessage());
-        return render_paso_4(['No se pudo crear el usuario administrador: ' . $e->getMessage()], $_POST);
+        return render_paso_4(['No se pudo crear el usuario administrador. Consulte el registro install.log en la raíz del proyecto.'], $_POST);
     } catch (Throwable $e) {
         instalar_log('Error al crear el administrador: ' . $e->getMessage());
         return render_paso_4(['No se pudo crear el usuario administrador. Consulte el registro install.log.'], $_POST);
@@ -1237,6 +1280,17 @@ $accion = (string) ($_POST['accion'] ?? '');
 $paso = paso_solicitado();
 $pasoRender = $paso;
 
+// Toda accion POST del asistente exige el token CSRF de la sesion.
+if ($accion !== '' && !instalador_csrf_valido()) {
+    instalar_log('Acción POST rechazada por token CSRF inválido.');
+    render_documento(
+        titulo_paso($pasoRender),
+        $pasoRender,
+        bloque_error('Token CSRF inválido. Vuelva a cargar la página e inténtelo de nuevo.') . render_paso($paso)
+    );
+    exit;
+}
+
 try {
     switch ($accion) {
         case 'test_db':
@@ -1288,11 +1342,13 @@ render_documento(titulo_paso($pasoRender), $pasoRender, $contenido);
  *     comentarios, con UNA transacción por archivo y rollback con archivo,
  *     sentencia y línea del fallo. Después aplica database/seeds/*.sql de
  *     forma idempotente (si algún id fijo ya existe, se omite el archivo).
- *  3. Configuración del sistema: URL (sin esquema, con puerto opcional, patrón
- *     validado), zona horaria (preseleccionada America/Tijuana) y moneda
+ *  3. Configuración del sistema: URL completa con esquema http/https (patrón
+ *     validado; desde TASK-PENTEST-001 se rechaza el hostname suelto), zona
+ *     horaria (preseleccionada America/Tijuana) y moneda
  *     (MXN/USD). Escribe config/app.php con merge (installed sigue false) y
  *     genera la APP_KEY (Cipher::generateKey o bin2hex(random_bytes(32))),
  *     guardándola en el .env de la raíz con permisos 0600.
+ *     Toda accion POST exige el token CSRF de la sesion del instalador.
  *  4. Usuario administrador: valida nombre (min 3), apellido, correo, y
  *     contraseña (min 8, max 72 bytes, letra y número). En una transacción
  *     asegura puesto 'Administrador' y departamento 'Administración' (del

@@ -1,0 +1,75 @@
+diff --git a/.htaccess b/.htaccess
+index 284805b..e14450a 100644
+--- a/.htaccess
++++ b/.htaccess
+@@ -10,7 +10,7 @@
+ # distribución no autorizada está estrictamente prohibida.
+ # @version 0.1.0
+ # @creation date 2026-12-30
+-# @latest edition 2026-12-30
++# @latest edition 2026-12-31
+ 
+ # Raiz del proyecto: todo el trafico publico se sirve desde public/.
+ <IfModule mod_rewrite.c>
+@@ -19,12 +19,17 @@
+     RewriteRule ^(.*)$ public/$1 [L]
+ </IfModule>
+ 
+-# Bloqueo absoluto de directorios sensibles si el docroot apuntara aquí por error.
+-<DirectoryMatch "^(app|config|database|views|tests|docs|bootstrap)$">
+-    Require all denied
+-</DirectoryMatch>
++# Bloqueo absoluto de directorios sensibles si el docroot apuntara aqui por
++# error. Correccion TASK-PENTEST-001-30-12-2026: DirectoryMatch es invalido en
++# contexto .htaccess (Apache responde 500 para TODAS las peticiones); se
++# bloquea con reglas de reescritura, validas en este contexto, y se agregan
++# vendor/, coverage/ y download/ a la lista.
++<IfModule mod_rewrite.c>
++    RewriteEngine On
++    RewriteRule ^(app|bootstrap|config|database|docs|tests|views|vendor|coverage|download)(/|$|\.php$) - [F]
++</IfModule>
+ 
+-# Prohibir lectura de archivos de configuración y entornos.
+-<FilesMatch "^(\.env|composer\.(json|lock)|phpunit\.xml)$">
++# Prohibir lectura de archivos de configuración, entornos y registros.
++<FilesMatch "^(\.env.*|composer\.(json|lock|phar)|phpunit\.xml|install\.log|.*\.sql)$">
+     Require all denied
+ </FilesMatch>
+diff --git a/public/.htaccess b/public/.htaccess
+index c11c574..b54464f 100644
+--- a/public/.htaccess
++++ b/public/.htaccess
+@@ -10,7 +10,7 @@
+ # distribucion no autorizada esta estrictamente prohibida.
+ # @version 0.1.0
+ # @creation date 2026-12-30
+-# @latest edition 2026-12-30
++# @latest edition 2026-12-31
+ 
+ # Enrutado al front controller unico (Apache 2.4+).
+ <IfModule mod_rewrite.c>
+@@ -21,11 +21,11 @@
+     RewriteRule ^ - [L]
+ 
+     # Archivos estaticos se sirven directamente.
+-    RewriteCond %{REQUEST_FILENAME} -f [OR]
+-    RewriteCond %{REQUEST_FILENAME} -d
++    RewriteCond %{REQUEST_FILENAME} -f
+     RewriteRule ^ - [L]
+ 
+-    # Todo lo demas va al front controller.
++    # Todo lo demas (incluidos directorios, para impedir el listado sin
++    # depender de "Options -Indexes") va al front controller.
+     RewriteRule ^ index.php [L]
+ </IfModule>
+ 
+@@ -34,4 +34,9 @@
+     Header always set X-Content-Type-Options "nosniff"
+     Header always set X-Frame-Options "DENY"
+     Header always set Referrer-Policy "strict-origin-when-cross-origin"
++    # CSP con 'unsafe-inline' para script/style (las vistas usan bloques
++    # <script>/<style> inline con literales). Conexiones solo al propio origen
++    # (connect-src 'self') y enmarcado prohibido (frame-ancestors 'none').
++    # Endurecimiento futuro: nonces por peticion para eliminar 'unsafe-inline'.
++    Header always set Content-Security-Policy "default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; font-src 'self'; connect-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+ </IfModule>

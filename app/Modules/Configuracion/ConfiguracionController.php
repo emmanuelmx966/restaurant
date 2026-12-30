@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -220,7 +220,10 @@ final class ConfiguracionController
         }
 
         $reglas = [
-            'url' => 'max_bytes:255|regex:/^([a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?\.)*[a-zA-Z0-9]([a-zA-Z0-9\-]{0,61}[a-zA-Z0-9])?(:[0-9]{1,5})?$/',
+            // URL publica del sistema: '' o URL COMPLETA con esquema http/https
+            // (verificacion fina abajo). Nunca un hostname suelto: era el valor
+            // que producia rutas internas rotas al concatenarse (TASK-PENTEST-001).
+            'url' => 'max_bytes:255',
             'timezone' => 'max_bytes:64',
             'moneda' => 'in:MXN,USD',
             'tema' => 'max_bytes:64',
@@ -269,6 +272,17 @@ final class ConfiguracionController
                     ? sprintf('El valor de %s debe ser mayor o igual que %s.', $clave, $minimo)
                     : sprintf('El valor de %s debe estar entre %s y %s.', $clave, $minimo, $maximo);
                 $errores[$clave] = [$mensaje];
+            }
+        }
+        // URL del sistema (correccion TASK-PENTEST-001): '' o URL COMPLETA con
+        // esquema http/https; el hostname suelto que producia las rutas rotas
+        // '/localhost/...' se rechaza en el mismo lote de errores.
+        if (array_key_exists('url', $validados)) {
+            $url = trim((string) $validados['url']);
+            if ($url !== ''
+                && preg_match('~^https?://[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?(?:\.[A-Za-z0-9](?:[A-Za-z0-9\-]{0,61}[A-Za-z0-9])?)*(?::\d{1,5})?$~i', $url) !== 1
+            ) {
+                $errores['url'] = ['La URL del sistema debe ser una URL completa con http:// o https:// (por ejemplo https://cig.midominio.com) o estar vacía.'];
             }
         }
         if ($errores !== []) {

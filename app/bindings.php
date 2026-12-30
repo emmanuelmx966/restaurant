@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -39,6 +39,11 @@ return [
         $c->make(Config::class)
     ),
     QueryBuilder::class => static fn (Container $c): QueryBuilder => new QueryBuilder(
-        (string) $c->make(Config::class)->get('database.driver', 'mysql')
+        (string) $c->make(Config::class)->get('database.driver', 'mysql'),
+        // Correccion TASK-PENTEST-001 (H-10): sin la conexion inyectada,
+        // advisoryLock()/advisoryUnlock() lanzan RuntimeException en MySQL y
+        // PostgreSQL: los candados asesores de folios de venta (protocolo
+        // preexistente) y de caja quedaban inoperativos en produccion.
+        $c->make(DatabaseInterface::class)
     ),
 ];

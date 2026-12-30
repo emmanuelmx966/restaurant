@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -87,7 +87,10 @@ final class CajaService
             ]);
         }
 
-        $id = $this->caja->insertarCierre([
+        // Correccion TASK-PENTEST-001-30-12-2026: candado asesor + re-verificacion
+        // dentro de la transaccion. La comprobacion de arriba es solo UX rapida;
+        // la autoritativa (contra dos aperturas simultaneas) es la de adentro.
+        $id = $this->caja->abrirConCandado([
             'usuario_id' => $usuarioId,
             'apertura_mxn' => $aperturaMonedaMxn->amount(),
             'apertura_usd' => $aperturaMonedaUsd->amount(),
@@ -171,6 +174,14 @@ final class CajaService
      * app.caja.tolerancia_porcentaje) y exige autorizacion de gerencia si se
      * excede. Devuelve el cierre con su desglose.
      *
+     * Correccion TASK-PENTEST-001-30-12-2026: resumen, calculo, tolerancia,
+     * autorizacion y UPDATE corren TODOS dentro de una transaccion con el
+     * candado asesor de caja (CajaRepository::conCandado). Antes el resumen
+     * se leia fuera de la transaccion y sin candado, lo que permitia que una
+     * venta o gasto simultaneo alterara el efectivo real sin quedar reflejado
+     * en el cierre congelado (condicion de carrera TOCTOU), y que dos
+     * peticiones de cierre sobrescribieran el resultado de la primera.
+     *
      * @return array<string, mixed>
      */
     public function cierre(
@@ -184,104 +195,111 @@ final class CajaService
         if ($sesion === null) {
             throw new ConflictException('No hay una sesión de caja abierta para cerrar.');
         }
-        $cierreId = (string) $sesion['id'];
 
-        // Resumen vivo: ventas efectivo (por pago, via VentasRepository) y gastos.
-        $resumen = $this->caja->resumen($cierreId);
-        $aperturaMxn = Money::fromString((string) $sesion['apertura_mxn']);
-        $aperturaUsd = Money::fromString((string) $sesion['apertura_usd']);
-        $ventasMxn = Money::fromString($resumen['ventas_efectivo_mxn']);
-        $ventasUsd = Money::fromString($resumen['ventas_efectivo_usd']);
-        $gastosMxn = Money::fromString($resumen['gastos_mxn']);
-        $gastosUsd = Money::fromString($resumen['gastos_usd']);
+        $resultado = $this->caja->conCandado(
+            function () use ($efectivoRealMxn, $efectivoRealUsd, $notas, $passwordAutorizacion): array {
+                // Re-verificacion AUTORITATIVA dentro del candado: otra peticion
+                // pudo cerrar la sesion entre la comprobacion de arriba y aqui.
+                $sesion = $this->caja->sesionActiva();
+                if ($sesion === null) {
+                    throw new ConflictException('La sesión de caja fue cerrada por otra petición.');
+                }
+                $cierreId = (string) $sesion['id'];
 
-        // Calculo puro por moneda (negativo teorico permitido, documentado).
-        $esperadoMxn = $aperturaMxn->add($ventasMxn)->subtract($gastosMxn);
-        $esperadoUsd = $aperturaUsd->add($ventasUsd)->subtract($gastosUsd);
-        $realMxn = Money::fromString($efectivoRealMxn);
-        $realUsd = Money::fromString($efectivoRealUsd);
-        $diferenciaMxn = $realMxn->subtract($esperadoMxn);
-        $diferenciaUsd = $realUsd->subtract($esperadoUsd);
+                // Resumen vivo: ventas efectivo (por pago, via VentasRepository) y gastos.
+                $resumen = $this->caja->resumen($cierreId);
+                $aperturaMxn = Money::fromString((string) $sesion['apertura_mxn']);
+                $aperturaUsd = Money::fromString((string) $sesion['apertura_usd']);
+                $ventasMxn = Money::fromString($resumen['ventas_efectivo_mxn']);
+                $ventasUsd = Money::fromString($resumen['ventas_efectivo_usd']);
+                $gastosMxn = Money::fromString($resumen['gastos_mxn']);
+                $gastosUsd = Money::fromString($resumen['gastos_usd']);
 
-        // Tolerancia: ABS(diferencia) > ABS(esperado) * tolerancia/100 en
-        // cualquiera de las dos monedas exige autorizacion de gerencia.
-        $tolerancia = (string) $this->config->get('app.caja.tolerancia_porcentaje', '1.00');
-        $factorTolerancia = bcdiv($tolerancia, '100', 6);
-        $excedeMxn = Money::compare($diferenciaMxn->absolute(), $esperadoMxn->absolute()->multiply($factorTolerancia)) === 1;
-        $excedeUsd = Money::compare($diferenciaUsd->absolute(), $esperadoUsd->absolute()->multiply($factorTolerancia)) === 1;
-        $excede = $excedeMxn || $excedeUsd;
+                // Calculo puro por moneda (negativo teorico permitido, documentado).
+                $esperadoMxn = $aperturaMxn->add($ventasMxn)->subtract($gastosMxn);
+                $esperadoUsd = $aperturaUsd->add($ventasUsd)->subtract($gastosUsd);
+                $realMxn = Money::fromString($efectivoRealMxn);
+                $realUsd = Money::fromString($efectivoRealUsd);
+                $diferenciaMxn = $realMxn->subtract($esperadoMxn);
+                $diferenciaUsd = $realUsd->subtract($esperadoUsd);
 
-        $autorizador = null;
-        if ($excede) {
-            $autorizador = ($passwordAutorizacion !== null && $passwordAutorizacion !== '')
-                ? $this->autorizadorValido($passwordAutorizacion)
-                : null;
-            if ($autorizador === null) {
-                throw new ForbiddenException(
-                    'La diferencia excede la tolerancia; se requiere autorización de gerencia (contraseña de un administrador o gerente activo).'
-                );
+                // Tolerancia: ABS(diferencia) > ABS(esperado) * tolerancia/100 en
+                // cualquiera de las dos monedas exige autorizacion de gerencia.
+                $tolerancia = (string) $this->config->get('app.caja.tolerancia_porcentaje', '1.00');
+                $factorTolerancia = bcdiv($tolerancia, '100', 6);
+                $excedeMxn = Money::compare($diferenciaMxn->absolute(), $esperadoMxn->absolute()->multiply($factorTolerancia)) === 1;
+                $excedeUsd = Money::compare($diferenciaUsd->absolute(), $esperadoUsd->absolute()->multiply($factorTolerancia)) === 1;
+                $excede = $excedeMxn || $excedeUsd;
+
+                $autorizador = null;
+                if ($excede) {
+                    $autorizador = ($passwordAutorizacion !== null && $passwordAutorizacion !== '')
+                        ? $this->autorizadorValido($passwordAutorizacion)
+                        : null;
+                    if ($autorizador === null) {
+                        throw new ForbiddenException(
+                            'La diferencia excede la tolerancia; se requiere autorización de gerencia (contraseña de un administrador o gerente activo).'
+                        );
+                    }
+                }
+
+                // Sello de no repudio en notas_cierre (el esquema no tiene columna
+                // propia; la identidad queda tambien en registro_auditoria).
+                $notasFinales = $notas !== null ? trim($notas) : '';
+                if ($autorizador !== null) {
+                    $sello = sprintf('Autorizado por %s (%s)', (string) $autorizador['email'], (string) $autorizador['rol']);
+                    $notasFinales = $notasFinales !== '' ? $sello . ' | ' . $notasFinales : $sello;
+                }
+
+                $this->caja->cerrarCierre($cierreId, [
+                    'total_ventas_efectivo_mxn' => $ventasMxn->amount(),
+                    'total_ventas_efectivo_usd' => $ventasUsd->amount(),
+                    'total_gastos_mxn' => $gastosMxn->amount(),
+                    'efectivo_esperado_mxn' => $esperadoMxn->amount(),
+                    'efectivo_esperado_usd' => $esperadoUsd->amount(),
+                    'efectivo_real_mxn' => $realMxn->amount(),
+                    'efectivo_real_usd' => $realUsd->amount(),
+                    'diferencia_mxn' => $diferenciaMxn->amount(),
+                    'diferencia_usd' => $diferenciaUsd->amount(),
+                    'notas_cierre' => $notasFinales !== '' ? $notasFinales : null,
+                ]);
+
+                return [
+                    'cierre_id' => $cierreId,
+                    'excede' => $excede,
+                    'autorizador' => $autorizador,
+                    'montos' => [
+                        'ventas_efectivo_mxn' => $ventasMxn->amount(),
+                        'ventas_efectivo_usd' => $ventasUsd->amount(),
+                        'gastos_mxn' => $gastosMxn->amount(),
+                        'gastos_usd' => $gastosUsd->amount(),
+                        'esperado_mxn' => $esperadoMxn->amount(),
+                        'esperado_usd' => $esperadoUsd->amount(),
+                        'diferencia_mxn' => $diferenciaMxn->amount(),
+                        'diferencia_usd' => $diferenciaUsd->amount(),
+                    ],
+                ];
             }
-        }
-
-        // Sello de no repudio en notas_cierre (el esquema no tiene columna
-        // propia; la identidad queda tambien en registro_auditoria).
-        $notasFinales = $notas !== null ? trim($notas) : '';
-        if ($autorizador !== null) {
-            $sello = sprintf('Autorizado por %s (%s)', (string) $autorizador['email'], (string) $autorizador['rol']);
-            $notasFinales = $notasFinales !== '' ? $sello . ' | ' . $notasFinales : $sello;
-        }
-
-        $this->db->transactional(function () use (
-            $cierreId, $ventasMxn, $ventasUsd, $gastosMxn, $gastosUsd,
-            $esperadoMxn, $esperadoUsd, $realMxn, $realUsd, $diferenciaMxn, $diferenciaUsd, $notasFinales
-        ): void {
-            $this->caja->cerrarCierre($cierreId, [
-                'total_ventas_efectivo_mxn' => $ventasMxn->amount(),
-                'total_ventas_efectivo_usd' => $ventasUsd->amount(),
-                'total_gastos_mxn' => $gastosMxn->amount(),
-                'efectivo_esperado_mxn' => $esperadoMxn->amount(),
-                'efectivo_esperado_usd' => $esperadoUsd->amount(),
-                'efectivo_real_mxn' => $realMxn->amount(),
-                'efectivo_real_usd' => $realUsd->amount(),
-                'diferencia_mxn' => $diferenciaMxn->amount(),
-                'diferencia_usd' => $diferenciaUsd->amount(),
-                'notas_cierre' => $notasFinales !== '' ? $notasFinales : null,
-            ]);
-        });
+        );
 
         $this->audit->log(
             'CAJA_CIERRE',
             'CIERRE_CAJA',
-            $cierreId,
+            (string) $resultado['cierre_id'],
             ['estado' => 'ABIERTA'],
+            array_merge(['estado' => 'CERRADA'], $resultado['montos']),
             [
-                'estado' => 'CERRADA',
-                'efectivo_esperado_mxn' => $esperadoMxn->amount(),
-                'efectivo_esperado_usd' => $esperadoUsd->amount(),
-                'efectivo_real_mxn' => $realMxn->amount(),
-                'efectivo_real_usd' => $realUsd->amount(),
-                'diferencia_mxn' => $diferenciaMxn->amount(),
-                'diferencia_usd' => $diferenciaUsd->amount(),
-            ],
-            [
-                'excede_tolerancia' => $excede,
-                'autorizado_por' => $autorizador !== null ? (string) $autorizador['email'] : null,
+                'excede_tolerancia' => $resultado['excede'],
+                'autorizado_por' => $resultado['autorizador'] !== null ? (string) $resultado['autorizador']['email'] : null,
                 'cerrado_por' => $usuarioId,
             ]
         );
 
-        $cierre = $this->caja->findOrFail($cierreId);
-        $cierre['desglose'] = [
-            'ventas_efectivo_mxn' => $ventasMxn->amount(),
-            'ventas_efectivo_usd' => $ventasUsd->amount(),
-            'gastos_mxn' => $gastosMxn->amount(),
-            'gastos_usd' => $gastosUsd->amount(),
-            'esperado_mxn' => $esperadoMxn->amount(),
-            'esperado_usd' => $esperadoUsd->amount(),
-            'diferencia_mxn' => $diferenciaMxn->amount(),
-            'diferencia_usd' => $diferenciaUsd->amount(),
-            'autorizado_por' => $autorizador !== null ? (string) $autorizador['email'] : null,
-        ];
+        $cierre = $this->caja->findOrFail((string) $resultado['cierre_id']);
+        $cierre['desglose'] = $resultado['montos'];
+        $cierre['desglose']['autorizado_por'] = $resultado['autorizador'] !== null
+            ? (string) $resultado['autorizador']['email']
+            : null;
         return $cierre;
     }
 

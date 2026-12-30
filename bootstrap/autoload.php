@@ -12,10 +12,21 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
+
+/*
+ * Guarda anti-acceso directo (TASK-PENTEST-001-30-12-2026): si un despliegue
+ * apuntara el docroot a la raiz del proyecto, evita ejecutar este archivo por
+ * HTTP. En CLI (pruebas) y en inclusiones normales no tiene efecto.
+ */
+if (PHP_SAPI !== 'cli' && isset($_SERVER['SCRIPT_FILENAME'])
+    && realpath($_SERVER['SCRIPT_FILENAME']) === __FILE__) {
+    http_response_code(404);
+    exit('No encontrado.');
+}
 
 /**
  * Cargador PSR-4 de respaldo para entornos sin `composer install`.

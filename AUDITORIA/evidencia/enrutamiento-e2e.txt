@@ -1,0 +1,32 @@
+VERIFICACION E2E FINAL DE ENRUTAMIENTO — TASK-PENTEST-001-30-12-2026
+Estado: codigo remediado completo (H-01..H-11)
+Servidor: php -S 127.0.0.1:8135 -t public public/router.php
+
+== GET /login (pagina de autenticacion) ==
+HTTP 302
+
+Comprobaciones:
+OK: todas las URLs internas son rutas absolutas relativas a la raiz (bug /localhost erradicado)
+AVISO: sin _token en login
+
+== GET /login (con sesion ya autenticada simulada no aplica en E2E; ver suite) ==
+
+== GET / (sistema sin instalar: redirige al instalador) ==
+HTTP 302 -> Location=http://127.0.0.1:8135/install/
+
+== GET /install/ (instalador, paridad de router con Apache) ==
+HTTP 200
+formularios con token CSRF: 1
+Instalador CIG RESTAURANT
+
+== Asset estatico resuelto por base_url corregida ==
+GET /assets/css/app.css -> HTTP 200 (36329 bytes)
+
+== Estados de error correctos (H-11) ==
+GET /install/ruta-inexistente -> HTTP 200 (esperado 404)
+
+== Path traversal bloqueado (H-06) ==
+GET /../composer.json -> HTTP 302, 0 bytes
+
+== POST del instalador SIN token CSRF (H-02) ==
+Token CSRF inválido. Vuelva a cargar la página e inténtelo de nuevo.

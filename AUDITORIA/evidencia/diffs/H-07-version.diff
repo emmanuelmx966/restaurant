@@ -1,0 +1,35 @@
+diff --git a/composer.json b/composer.json
+index 634a6c9..be9af15 100644
+--- a/composer.json
++++ b/composer.json
+@@ -3,7 +3,7 @@
+     "description": "CIG RESTAURANT - Sistema de Gestion Integral en PHP nativo, agnostico a base de datos (MySQL y PostgreSQL)",
+     "type": "project",
+     "license": "Proprietary",
+-    "version": "0.1.0-beta",
++    "version": "0.1.0",
+     "authors": [
+         {
+             "name": "Emmanuel Caballero De La Rosa",
+@@ -20,7 +20,7 @@
+         "ext-ctype": "*"
+     },
+     "require-dev": {
+-        "phpunit/phpunit": "^10.5 || ^11.0"
++        "phpunit/phpunit": "^11.5.50"
+     },
+     "autoload": {
+         "psr-4": {
+diff --git a/composer.lock b/composer.lock
+index 098ee41..67d0b39 100644
+--- a/composer.lock
++++ b/composer.lock
+@@ -4,7 +4,7 @@
+         "Read more about it at https://getcomposer.org/doc/01-basic-usage.md#installing-dependencies",
+         "This file is @generated automatically"
+     ],
+-    "content-hash": "29d7a90ca546b830abb7f93e1772ef36",
++    "content-hash": "62f08fc3ac10367021fde4e267cb3f75",
+     "packages": [],
+     "packages-dev": [
+         {

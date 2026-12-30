@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -61,12 +61,21 @@ final class Response
         return new self('', 204);
     }
 
-    /** Archivo descargable con hash de integridad opcional en cabecera. */
+    /**
+     * Archivo descargable con hash de integridad opcional en cabecera.
+     *
+     * El nombre de archivo se sanea (TASK-PENTEST-001-30-12-2026): se eliminan
+     * comillas, barras invertidas y caracteres de control (CRLF incluido)
+     * antes de interpolarse en Content-Disposition. PHP ya rechaza cabeceras
+     * con saltos de linea; esta guarda es defensa en profundidad para
+     * valores que lleguen de otros origenes.
+     */
     public static function download(string $content, string $filename, string $mime, ?string $sha256 = null): self
     {
+        $nombreSeguro = (string) preg_replace('~[\x00-\x1F\x7F"/\\\\]~', '', $filename);
         $headers = [
             'Content-Type' => $mime,
-            'Content-Disposition' => 'attachment; filename="' . str_replace('"', '', $filename) . '"',
+            'Content-Disposition' => 'attachment; filename="' . $nombreSeguro . '"',
             'Content-Length' => (string) strlen($content),
             'Cache-Control' => 'private, no-store',
             'X-Content-Type-Options' => 'nosniff',

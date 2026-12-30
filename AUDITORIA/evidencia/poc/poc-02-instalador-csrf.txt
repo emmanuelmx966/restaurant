@@ -1,0 +1,12 @@
+PoC-02: CSRF del instalador web (CWE-352)
+Peticion: POST /index.php accion=test_db SIN token CSRF
+
+===== ANTES (baseline): la accion se ejecuta sin proteccion =====
+Extensión PDO del driver no instalada en el servidor (pdo_mysql).
+
+===== DESPUES (remediado): rechazada con Token CSRF invalido =====
+Token CSRF inválido. Vuelva a cargar la página e inténtelo de nuevo.
+
+===== DESPUES con el token de la sesion (flujo legitimo) =====
+Token obtenido del formulario: 4829b434634f6649...
+Extensión PDO del driver no instalada en el servidor (pdo_mysql).

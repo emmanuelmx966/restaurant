@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -28,8 +28,13 @@ return [
     // Nombre visible del sistema.
     'name' => 'CIG RESTAURANT',
 
-    // URL base del sistema: dominio, IP o localhost (sin esquema ni puerto 80).
-    // Ejemplos validos: 'localhost', '192.168.1.10', 'cig.midominio.com', 'cig.midominio.com:8443'
+    // URL publica del sistema, usada solo para referencias externas (documentos,
+    // manuales, enlaces absolutos). NO se usa para enrutar: base_url() siempre
+    // devuelve rutas relativas a la raiz del dominio (correccion TASK-PENTEST-001).
+    // Valores validos: '' (vacio) o una URL COMPLETA con esquema.
+    // Ejemplos validos: '', 'http://localhost', 'http://192.168.1.10:8080', 'https://cig.midominio.com'
+    // PROHIBIDO un hostname suelto ('localhost', 'cig.midominio.com'): produce
+    // rutas rotas si se concatena a rutas internas.
     'url' => '',
 
     // Zona horaria de la instalación (IANA). Se usa para presentacion y para

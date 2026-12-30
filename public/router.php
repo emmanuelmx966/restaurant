@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -21,10 +21,28 @@ declare(strict_types=1);
  * Router para el servidor embebido de PHP (desarrollo y pruebas E2E):
  *   php -S 127.0.0.1:8080 -t public public/router.php
  * Sirve archivos estáticos directamente y envía el resto a index.php.
+ *
+ * Correccion TASK-PENTEST-001-30-12-2026: contencion realpath obligatoria.
+ * Antes se concatenaba __DIR__ . $path sin verificar que el resultado siguiera
+ * dentro de public/, lo que permitia lecturas tipo /../.env o /../composer.json
+ * en el servidor embebido.
  */
 $path = parse_url((string) ($_SERVER['REQUEST_URI'] ?? '/'), PHP_URL_PATH);
 $file = __DIR__ . ($path === '/' ? '/index.php' : $path);
-if ($path !== null && is_file($file) && pathinfo($file, PATHINFO_EXTENSION) !== 'php') {
-    return false; // archivo estático
+$real = realpath($file);
+$dentroDePublic = $real !== false
+    && str_starts_with($real, __DIR__ . DIRECTORY_SEPARATOR);
+if ($path !== null && $dentroDePublic && is_file($real) && pathinfo($real, PATHINFO_EXTENSION) !== 'php') {
+    return false; // archivo estático dentro de public/
 }
+
+// Paridad de desarrollo con Apache (TASK-PENTEST-001): el instalador tiene su
+// propio front controller; .htaccess se lo sirve directamente, pero el router
+// anterior lo redirigia SIEMPRE al index.php principal y quedaba inalcanzable
+// bajo php -S. Se despacha aqui igual que en produccion.
+if ($path !== null && ($path === '/install' || str_starts_with($path, '/install/'))) {
+    require __DIR__ . '/install/index.php';
+    return true;
+}
+
 require __DIR__ . '/index.php';

@@ -12,7 +12,7 @@
  * distribución no autorizada está estrictamente prohibida.
  * @version 0.1.0
  * @creation date 2026-12-30
- * @latest edition 2026-12-30
+ * @latest edition 2026-12-31
  */
 
 declare(strict_types=1);
@@ -119,8 +119,10 @@ final class ConfiguracionControllerTest extends TestCase
 
     public function testPutConClavesValidasPersisteEnArchivoTemporal(): void
     {
+        // Correccion TASK-PENTEST-001: la URL del sistema debe ser completa
+        // con esquema; el hostname suelto ya no es un valor aceptable.
         $respuesta = $this->controller->update($this->put([
-            'url' => 'cig.midominio.com',
+            'url' => 'https://cig.midominio.com',
             'moneda' => 'USD',
             'iva.tasa' => '8.00',
             'por_pagina' => 50,
@@ -129,7 +131,7 @@ final class ConfiguracionControllerTest extends TestCase
         self::assertSame(200, $respuesta->status());
 
         $general = $this->decodificar($respuesta)['data']['general'];
-        self::assertSame('cig.midominio.com', $general['url']);
+        self::assertSame('https://cig.midominio.com', $general['url']);
         self::assertSame('USD', $general['moneda']);
         self::assertSame('8.00', $general['iva']['tasa']);
         self::assertSame(50, $general['por_pagina']);
@@ -186,13 +188,15 @@ final class ConfiguracionControllerTest extends TestCase
 
     public function testPutValidacionesDeRango(): void
     {
-        // moneda invalida, por_pagina fuera de rango, iva.tasa > 100, url con esquema.
+        // moneda invalida, por_pagina fuera de rango, iva.tasa > 100 y, desde
+        // la correccion TASK-PENTEST-001, hostname suelto en la URL (antes el
+        // valor con esquema era el rechazado: codificaba el bug de /localhost).
         try {
             $this->controller->update($this->put([
                 'moneda' => 'EUR',
                 'por_pagina' => 200,
                 'iva.tasa' => '150.00',
-                'url' => 'https://esquema.com',
+                'url' => 'esquema.com',
             ]), []);
             self::fail('Valores invalidos deben dar 422.');
         } catch (ValidationException $e) {
@@ -200,8 +204,49 @@ final class ConfiguracionControllerTest extends TestCase
             self::assertArrayHasKey('moneda', $errores);
             self::assertArrayHasKey('por_pagina', $errores);
             self::assertArrayHasKey('iva.tasa', $errores);
-            self::assertArrayHasKey('url', $errores, 'la URL no admite esquema');
+            self::assertArrayHasKey('url', $errores, 'la URL no admite hostname suelto');
         }
+    }
+
+    /**
+     * Regresion de seguridad TASK-PENTEST-001-30-12-2026: la URL del sistema
+     * solo acepta '' (vacia) o una URL COMPLETA con esquema http/https.
+     * El hostname suelto ('localhost', 'cig.midominio.com') que producia las
+     * rutas rotas '/localhost/...' debe rechazarse con 422.
+     */
+    public function testPutUrlSoloCompletaOVacia(): void
+    {
+        // Hostname suelto: rechazado.
+        try {
+            $this->controller->update($this->put(['url' => 'localhost']), []);
+            self::fail('Hostname suelto debe rechazarse.');
+        } catch (ValidationException $e) {
+            self::assertArrayHasKey('url', $e->errors());
+        }
+        try {
+            $this->controller->update($this->put(['url' => 'cig.midominio.com:8443']), []);
+            self::fail('Hostname suelto con puerto debe rechazarse.');
+        } catch (ValidationException $e) {
+            self::assertArrayHasKey('url', $e->errors());
+        }
+        // Esquema no http/https: rechazado.
+        try {
+            $this->controller->update($this->put(['url' => 'ftp://cig.midominio.com']), []);
+            self::fail('Esquema ftp debe rechazarse.');
+        } catch (ValidationException $e) {
+            self::assertArrayHasKey('url', $e->errors());
+        }
+        // URL completa: aceptada.
+        $respuesta = $this->controller->update($this->put(['url' => 'https://cig.midominio.com']), []);
+        self::assertSame(200, $respuesta->status());
+        self::assertSame(
+            'https://cig.midominio.com',
+            $this->decodificar($respuesta)['data']['general']['url']
+        );
+        // Vacia: aceptada (la base_url nunca depende de app.url).
+        $respuesta = $this->controller->update($this->put(['url' => '']), []);
+        self::assertSame(200, $respuesta->status());
+        self::assertSame('', $this->decodificar($respuesta)['data']['general']['url']);
     }
 
     public function testMfaGetYPut(): void
